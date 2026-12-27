@@ -93,6 +93,138 @@
     }
   }
 
+  // Each book has its own shareable URL: ?book=<unique book id> (plus the public demo book).
+  // Access is still enforced by the backend/RLS — a link alone never grants access.
+  const PENDING_BOOK_KEY = 'spt.pendingBook';
+  const BOOK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+  function requestedBookId() {
+    try {
+      const raw = new URLSearchParams(location.search).get('book') || '';
+      return BOOK_ID_RE.test(raw) ? raw : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function readPendingBookId() {
+    try {
+      const raw = sessionStorage.getItem(PENDING_BOOK_KEY) || '';
+      return BOOK_ID_RE.test(raw) ? raw : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function setPendingBookId(bookId) {
+    try {
+      if (bookId && BOOK_ID_RE.test(bookId)) sessionStorage.setItem(PENDING_BOOK_KEY, bookId);
+      else sessionStorage.removeItem(PENDING_BOOK_KEY);
+    } catch {
+      /* sessionStorage may be unavailable; the URL still carries the id when present */
+    }
+  }
+
+  function canonicalBookUrl(bookId) {
+    const url = new URL(location.href);
+    url.search = `?book=${encodeURIComponent(bookId)}`;
+    url.hash = '';
+    return url.toString();
+  }
+
+  function syncLocationForBook(bookId) {
+    try {
+      const url = new URL(location.href);
+      const current = new URLSearchParams(location.search);
+      const params = new URLSearchParams();
+      // Keep local development switches (?cloud=1 / ?local=1) while navigating inside the app.
+      for (const key of ['cloud', 'local']) {
+        if (current.has(key)) params.set(key, current.get(key) || '1');
+      }
+      if (bookId) params.set('book', bookId);
+      const qs = params.toString();
+      const next = `${url.pathname}${qs ? `?${qs}` : ''}`;
+      if (`${location.pathname}${location.search}` !== next) history.replaceState(null, '', next);
+    } catch {
+      /* history is unavailable in some embedded/file contexts */
+    }
+  }
+
+  async function copyBookLink(bookId) {
+    const id = String(bookId || state.activeBook?.id || '');
+    if (!id) return false;
+    const link = canonicalBookUrl(id);
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(link);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        ta.remove();
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      showToast('Book link copied.');
+      return true;
+    }
+    // Clipboard access can be blocked (older browsers, permissions, embedded views).
+    // Fall back to a visible, pre-selected link box so the link can always be copied.
+    const visibleInput = [$('#share-link-input'), $('#book-link-modal-input')].find((el) => el && el.value === link);
+    if (visibleInput) {
+      visibleInput.focus();
+      visibleInput.select();
+    } else {
+      openBookLinkModal(id);
+    }
+    showToast('Press Ctrl+C to copy the selected link.');
+    return false;
+  }
+
+  function openBookLinkModal(bookId) {
+    const book = state.books.find((b) => b.id === bookId) || (state.activeBook && state.activeBook.id === bookId ? state.activeBook : null);
+    const name = book?.name || 'this book';
+    const link = canonicalBookUrl(bookId);
+    closePopover({ runCancel: false });
+    closeTabMenu();
+    hideTooltip();
+    openModal(`<div class="modal-backdrop" data-backdrop>
+      <div class="modal modal-share" role="dialog" aria-modal="true" aria-labelledby="link-title">
+        <div class="modal-bar"><span>BOOK LINK</span><button type="button" class="modal-close" data-action="modal-close" aria-label="Close">×</button></div>
+        <div class="modal-body">
+          <p class="modal-kicker">SHARE LINK</p>
+          <h2 id="link-title">Copy the link for “${esc(name)}”.</h2>
+          <p class="modal-copy">${isCloud() ? 'Only the owner and the emails given access to this book can open this link. Recipients must sign in with that email.' : 'Anyone signed in to this local app on this machine can open this link.'}</p>
+          <div class="share-link-row">
+            <input id="book-link-modal-input" type="text" readonly value="${escAttr(link)}" aria-label="Book link" spellcheck="false" data-autofocus>
+            <button type="button" class="btn btn-solid share-link-copy" data-action="copy-book-link-modal" data-book-id="${escAttr(bookId)}">COPY LINK</button>
+          </div>
+        </div>
+      </div>
+    </div>`, 'link');
+    requestAnimationFrame(() => {
+      const input = $('#book-link-modal-input');
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  }
+
   function fmtUserRef(id) {
     const s = String(id || 'unknown');
     return isCloud() && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) ? s.slice(0, 8) : s;
@@ -115,6 +247,7 @@
     guestDemo: false,
     books: [],
     activeBook: null,
+    deniedBookId: '',
     saveStatus: 'saved',
     ui: createEmptyUi(),
   };
@@ -149,6 +282,7 @@
 
   let saveTimer = null;
   let saveInFlight = null;
+  let openBookSeq = 0;
   let dataVersion = 0;
   let savedVersion = 0;
   let saveErrorFatal = false;
@@ -609,6 +743,21 @@
     return order;
   }
 
+  // Insert an empty row directly after afterRowId (or at the bottom when it is absent),
+  // then optionally select the matching cell in the new row.
+  function addEmptyRow(project, afterRowId = '', { selectKind = '', selectColId = '' } = {}) {
+    if (!ensureCanEdit()) return null;
+    const idx = afterRowId ? project.rows.findIndex((r) => r.id === afterRowId) : -1;
+    const row = createRow(state.user);
+    project.rows.splice(idx >= 0 ? idx + 1 : project.rows.length, 0, row);
+    renderEditor();
+    markDirty();
+    if (selectKind) {
+      selectCell(selectKind, row.id, selectColId || '', { scroll: true });
+    }
+    return row;
+  }
+
   function navigateCellSelection(direction) {
     const p = activeProject();
     const ref = normalizedCellSelection(p);
@@ -618,6 +767,11 @@
     const order = cellOrderForProject(p);
     const ci = order.findIndex((c) => c.kind === ref.kind && (c.colId || '') === (ref.colId || ''));
     if (ci < 0) return false;
+    // Down from the last row appends a fresh row and keeps the same column selected.
+    if (direction === 'down' && ri === p.rows.length - 1) {
+      if (isReadOnly()) return false;
+      return !!addEmptyRow(p, ref.rowId, { selectKind: ref.kind, selectColId: ref.colId || '' });
+    }
     let nr = ri;
     let nc = ci;
     if (direction === 'up') {
@@ -661,8 +815,16 @@
     const idx = p.rows.findIndex((r) => r.id === rowId);
     if (idx < 0) return;
     const next = p.rows[idx + 1];
-    if (next) selectCell('work', next.id, colId, { scroll: true });
-    else selectCell('work', rowId, colId);
+    if (next) {
+      selectCell('work', next.id, colId, { scroll: true });
+      return;
+    }
+    if (isReadOnly()) {
+      selectCell('work', rowId, colId);
+      return;
+    }
+    // Enter on the last row commits and creates a new row directly below.
+    addEmptyRow(p, rowId, { selectKind: 'work', selectColId: colId });
   }
 
   function enterWorkCellEdit(cellEl) {
@@ -728,6 +890,18 @@
     }
   }
 
+  function datePickerOpenForKey(rowId, endColId = '') {
+    const key = endColId ? `edp:${rowId}:${endColId}` : `dp:${rowId}`;
+    return !!popover && popover.type === 'datepicker' && popover.key === key;
+  }
+
+  function openDatePickerFromSelection(kind, rowId, colId) {
+    if (isReadOnly()) return;
+    const endColId = kind === 'ends' ? colId || '' : '';
+    if (datePickerOpenForKey(rowId, endColId)) return;
+    editSelectedCell();
+  }
+
   function handleEditorCellPointer(cellEl) {
     if (!cellEl) return;
     let kind = '';
@@ -745,7 +919,12 @@
     const prev = state.ui.selectedCell;
     const wasSelected = !!prev && prev.kind === kind && prev.rowId === rowId && (prev.colId || '') === colId;
     selectCell(kind, rowId, colId, { scroll: false });
-    // On touch screens a second tap on the selected cell opens the editor (desktop uses Enter / double-click).
+    // Dates open their calendar on a single click.
+    if (kind === 'date' || kind === 'ends') {
+      openDatePickerFromSelection(kind, rowId, colId);
+      return;
+    }
+    // On touch screens a second tap on the selected task cell opens the editor (desktop uses Enter / double-click).
     if (isMobileUi() && wasSelected && !cellEl.classList.contains('is-editing')) editSelectedCell();
   }
 
@@ -1343,6 +1522,7 @@
   }
 
   function handleSessionLost() {
+    const lostBookId = state.activeBook?.id || requestedBookId() || readPendingBookId();
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
     closePopover({ runCancel: false });
@@ -1352,6 +1532,11 @@
     state.activeBook = null;
     state.books = [];
     state.user = null;
+    state.deniedBookId = '';
+    if (lostBookId) {
+      setPendingBookId(lostBookId);
+      syncLocationForBook(lostBookId);
+    }
     if (isCloud() && cloud()?.forgetSession) cloud().forgetSession();
     resetSaveTracking();
     applyReadOnlyUi();
@@ -1369,6 +1554,8 @@
     $('#screen-auth').hidden = name !== 'auth';
     $('#screen-books').hidden = name !== 'books';
     $('#screen-app').hidden = name !== 'app';
+    const denied = $('#screen-denied');
+    if (denied) denied.hidden = name !== 'denied';
     document.body.classList.toggle('in-app', name === 'app');
     if (name !== 'app') {
       document.body.classList.remove('is-resizing');
@@ -1376,15 +1563,17 @@
     window.scrollTo(0, 0);
   }
 
-  function setAuthError(message) {
+  function setAuthError(message, info = false) {
     const el = $('#auth-error');
     if (!message) {
       el.hidden = true;
       el.textContent = '';
+      el.classList.remove('is-info');
       return;
     }
     el.hidden = false;
     el.textContent = message;
+    el.classList.toggle('is-info', !!info);
   }
 
   function applyReadOnlyUi() {
@@ -1423,7 +1612,7 @@
     const lede = $('#books-lede');
     if (lede) {
       lede.textContent = isC
-        ? 'Sign in with your institution Google account or an ID issued by the owner. Books you own, that were shared with you, or that are public appear here; owners decide who can view or edit each book.'
+        ? 'Sign in with your institution Google account or an ID issued by the owner. Books you own, that were shared with you by email, or that are public appear here. Every book has its own link; only owner-approved emails can open it.'
         : 'A book holds parallel projects as tabs. Every signed-in account on this machine can open the same books; edits and removals are stamped with the account ID.';
     }
   }
@@ -1457,6 +1646,7 @@
     state.guestDemo = false;
     state.user = user;
     state.authBusy = false;
+    state.deniedBookId = '';
     switchAuthTab('login');
     resetAuthForm();
     await loadBooksList();
@@ -1464,6 +1654,14 @@
     showScreen('books');
     startCloudPolling();
     if (firstTime) showToast(`Account created · ID ${fmtUserRef(user.id)}`);
+    // A shared ?book=<id> link (kept in the URL or stashed across the Google redirect)
+    // opens directly once the visitor is signed in. Access is checked by the backend.
+    const targetId = requestedBookId() || readPendingBookId();
+    setPendingBookId('');
+    if (targetId) {
+      syncLocationForBook(targetId);
+      await openBook(targetId, { fromRoute: true });
+    }
   }
 
   async function handleGoogleSignIn() {
@@ -1474,6 +1672,8 @@
     if (btn) btn.disabled = true;
     if (label) label.textContent = 'OPENING GOOGLE…';
     setAuthError('');
+    const wantedBookId = requestedBookId();
+    if (wantedBookId) setPendingBookId(wantedBookId);
     try {
       await cloud().signInWithGoogle();
     } catch (err) {
@@ -1590,11 +1790,12 @@
     const deleteBtn = role === 'owner'
       ? `<button type="button" class="book-delete" data-action="delete-book-prompt" data-book-id="${escAttr(book.id)}" aria-label="Delete book ${escAttr(book.name)}" title="Delete book">×</button>`
       : '';
+    const linkBtn = `<button type="button" class="book-share book-link" data-action="copy-book-link" data-book-id="${escAttr(book.id)}" aria-label="Copy link to book ${escAttr(book.name)}" title="Copy book link">LINK</button>`;
     const peopleLine = cloudMode && (book.memberCount || 0) > 0 ? ` · ${book.memberCount} COLLABORATOR${book.memberCount === 1 ? '' : 'S'}` : '';
     return `<article class="book-card ${cloudMode ? 'is-cloud-card' : ''}" role="button" tabindex="0" data-book-id="${escAttr(book.id)}" aria-label="Open book ${escAttr(book.name)}">
       <div class="book-card-top">
         <span class="book-card-id">BOOK / ${String(index + 1).padStart(2, '0')} · ${esc(String(book.id).slice(-6).toUpperCase())}</span>
-        <span class="book-card-tools">${roleBadge}${shareBtn}${deleteBtn}</span>
+        <span class="book-card-tools">${roleBadge}${linkBtn}${shareBtn}${deleteBtn}</span>
       </div>
       <div class="book-colors">${colors || '<i class="is-empty"></i>'}</div>
       <h2>${esc(book.name)}</h2>
@@ -1606,11 +1807,57 @@
     </article>`;
   }
 
-  async function openBook(bookId) {
+  function showAccessDenied(bookId) {
+    const id = String(bookId || '');
+    state.deniedBookId = id;
+    state.activeBook = null;
+    resetSaveTracking();
+    applyReadOnlyUi();
+    closePopover({ runCancel: false });
+    closeModal();
+    closeMobileSheets();
+    hideTooltip();
+    syncLocationForBook(id);
+    const user = state.user;
+    const isC = isCloud();
+    const who = isC
+      ? (user?.email ? `${user.username} (${user.email})` : user?.username || '')
+      : user?.username || '';
+    const idEl = $('#denied-account-id');
+    if (idEl) idEl.textContent = isC ? (user?.role === 'admin' ? 'ADMIN' : 'MEMBER') : `ID · ${user?.id || '—'}`;
+    const nameEl = $('#denied-account-name');
+    if (nameEl) nameEl.textContent = user?.username || '—';
+    const linkEl = $('#denied-book-link');
+    if (linkEl) linkEl.textContent = id ? canonicalBookUrl(id) : '';
+    const copyEl = $('#denied-copy');
+    if (copyEl) {
+      copyEl.textContent = isC
+        ? `Only the book owner and the emails they have given access to can open this book. You are signed in as ${who || 'this account'}. Ask the owner to share the book with that email, or sign in with another account.`
+        : 'This book link could not be opened with your account. It may have been deleted, or this account does not have access.';
+    }
+    showScreen('denied');
+  }
+
+  async function leaveDeniedToBooks() {
+    state.deniedBookId = '';
+    syncLocationForBook('');
+    showScreen('books');
+    try {
+      await loadBooksList();
+      renderBooks();
+    } catch (err) {
+      if (err.status === 401) handleSessionLost();
+      else showToast(err.message || 'Could not load books.');
+    }
+  }
+
+  async function openBook(bookId, { fromRoute = false } = {}) {
+    const seq = ++openBookSeq;
     const card = document.querySelector(`.book-card[data-book-id="${cssEscape(bookId)}"]`);
     if (card) card.classList.add('is-loading');
     try {
       const data = isCloud() ? await cloud().getBook(bookId, state.user) : await api(`/api/books/${encodeURIComponent(bookId)}`);
+      if (seq !== openBookSeq) return false;
       // Public books opened by a non-owner are an editable, browser-local demo sandbox:
       // use any saved local draft instead of the server copy and never save back.
       const localDemo = isCloud() && data.isPublic === true && (data.role || 'viewer') === 'viewer';
@@ -1631,6 +1878,8 @@
         ownerEmail: data.ownerEmail || '',
       };
       state.guestDemo = false;
+      state.deniedBookId = '';
+      setPendingBookId('');
       initUiForBook(data.id);
       resetSaveTracking();
       applyReadOnlyUi();
@@ -1639,20 +1888,72 @@
       closeMobileSheets();
       hideTooltip();
       showScreen('app');
+      syncLocationForBook(data.id);
       applySplit(state.ui.splitFrac);
       renderTabs();
       renderEditor({ resetScroll: true });
       renderGantt({ preserveScroll: false });
       updateSaveChip();
       if (draft) showToast('Your locally saved demo changes were restored.');
+      return true;
     } catch (err) {
+      if (seq !== openBookSeq) return false;
       if (card) card.classList.remove('is-loading');
       if (err.status === 401) {
         handleSessionLost();
-      } else {
-        showToast(err.message || 'Could not open that book.');
+        return false;
       }
+      if (fromRoute && (err.status === 403 || err.status === 404 || err.code === 'not_found')) {
+        showAccessDenied(bookId);
+        return false;
+      }
+      showToast(err.message || 'Could not open that book.');
+      return false;
     }
+  }
+
+  function applyGuestDemo(data) {
+    if (!data || !data.id || !data.state) return false;
+    const guestActor = { id: 'local-guest', username: 'guest', email: '', role: 'member', guest: true };
+    const draft = readDemoDraft(data.id);
+    const normalized = normalizeBookState(draft ? draft.state : data.state, guestActor);
+    state.guestDemo = true;
+    state.deniedBookId = '';
+    state.user = guestActor;
+    state.books = [];
+    state.activeBook = {
+      id: data.id,
+      name: data.name,
+      state: normalized,
+      createdAt: data.created_at || '',
+      updatedAt: data.updated_at || '',
+      updatedByUsername: data.owner?.username || 'owner',
+      role: 'viewer',
+      version: Number(data.version) || 1,
+      isPublic: true,
+      localDemo: true,
+      ownerUsername: data.owner?.username || '',
+      ownerEmail: data.owner?.email || '',
+    };
+    setPendingBookId('');
+    initUiForBook(data.id);
+    resetSaveTracking();
+    applyReadOnlyUi();
+    closePopover({ runCancel: false });
+    closeModal();
+    closeMobileSheets();
+    hideTooltip();
+    switchAuthTab('login');
+    resetAuthForm();
+    showScreen('app');
+    syncLocationForBook(data.id);
+    applySplit(state.ui.splitFrac);
+    renderTabs();
+    renderEditor({ resetScroll: true });
+    renderGantt({ preserveScroll: false });
+    updateSaveChip();
+    if (draft) showToast('Your locally saved demo changes were restored.');
+    return true;
   }
 
   async function openPublicDemo() {
@@ -1671,42 +1972,7 @@
         setAuthError('The public demo book is not available yet.');
         return;
       }
-      const guestActor = { id: 'local-guest', username: 'guest', email: '', role: 'member', guest: true };
-      const draft = readDemoDraft(data.id);
-      const normalized = normalizeBookState(draft ? draft.state : data.state, guestActor);
-      state.guestDemo = true;
-      state.user = guestActor;
-      state.books = [];
-      state.activeBook = {
-        id: data.id,
-        name: data.name,
-        state: normalized,
-        createdAt: data.created_at || '',
-        updatedAt: data.updated_at || '',
-        updatedByUsername: data.owner?.username || 'owner',
-        role: 'viewer',
-        version: Number(data.version) || 1,
-        isPublic: true,
-        localDemo: true,
-        ownerUsername: data.owner?.username || '',
-        ownerEmail: data.owner?.email || '',
-      };
-      initUiForBook(data.id);
-      resetSaveTracking();
-      applyReadOnlyUi();
-      closePopover({ runCancel: false });
-      closeModal();
-      closeMobileSheets();
-      hideTooltip();
-      switchAuthTab('login');
-      resetAuthForm();
-      showScreen('app');
-      applySplit(state.ui.splitFrac);
-      renderTabs();
-      renderEditor({ resetScroll: true });
-      renderGantt({ preserveScroll: false });
-      updateSaveChip();
-      if (draft) showToast('Your locally saved demo changes were restored.');
+      applyGuestDemo(data);
     } catch (err) {
       setAuthError(err.message || 'Could not open the public demo.');
     } finally {
@@ -1729,6 +1995,9 @@
     state.activeBook = null;
     state.user = null;
     state.books = [];
+    state.deniedBookId = '';
+    setPendingBookId('');
+    syncLocationForBook('');
     resetSaveTracking();
     applyReadOnlyUi();
     applyBackendUi();
@@ -1744,6 +2013,7 @@
       return;
     }
     if (!state.activeBook) {
+      syncLocationForBook('');
       showScreen('books');
       return;
     }
@@ -1762,8 +2032,10 @@
     closeMobileSheets();
     hideTooltip();
     state.activeBook = null;
+    state.deniedBookId = '';
     resetSaveTracking();
     applyReadOnlyUi();
+    syncLocationForBook('');
     try {
       await loadBooksList();
       renderBooks();
@@ -1774,7 +2046,7 @@
     }
   }
 
-  async function doLogout() {
+  async function doLogout({ keepBook = false } = {}) {
     await saveAllNow();
     if (!state.user) return; // session was already lost
     if (state.activeBook && state.saveStatus === 'error' && !saveErrorFatal) {
@@ -1802,12 +2074,20 @@
     state.activeBook = null;
     state.user = null;
     state.books = [];
+    state.deniedBookId = '';
+    if (!keepBook) {
+      setPendingBookId('');
+      syncLocationForBook('');
+    }
     resetSaveTracking();
     applyReadOnlyUi();
     applyBackendUi();
     switchAuthTab('login');
     resetAuthForm();
     showScreen('auth');
+    if (keepBook && requestedBookId()) {
+      setAuthError('Sign in with an email that has access to open this book.', true);
+    }
   }
 
   /* ======================================================================
@@ -2902,6 +3182,7 @@
     const shareItem = isCloud() && role === 'owner'
       ? `<button type="button" class="tab-menu-item" data-action="share-book" data-book-id="${escAttr(book.id)}" role="menuitem"><span>SHARE BOOK</span><span aria-hidden="true">↗</span></button>`
       : '';
+    const copyLinkItem = `<button type="button" class="tab-menu-item" data-action="copy-book-link" data-book-id="${escAttr(book.id)}" role="menuitem"><span>COPY LINK</span><span aria-hidden="true">⧉</span></button>`;
     const userName = guest ? 'PUBLIC DEMO' : state.user.username;
     const userInitial = guest ? 'D' : (state.user.username || '?').slice(0, 1).toUpperCase();
     const userSub = guest
@@ -2911,8 +3192,10 @@
         : `ID ${esc(state.user.id)}`;
     const menuItems = guest
       ? `${currentSaveChip()}
+          ${copyLinkItem}
           <button type="button" class="tab-menu-item" data-action="exit-demo" role="menuitem"><span>EXIT DEMO</span><span aria-hidden="true">↩</span></button>`
       : `${currentSaveChip()}
+          ${copyLinkItem}
           ${shareItem}
           <button type="button" class="tab-menu-item" data-action="open-removal-log" role="menuitem"><span>REMOVAL LOG</span><span class="util-count">${logCount}</span></button>
           <button type="button" class="tab-menu-item" data-action="go-books" role="menuitem"><span>BACK TO BOOKS</span><span aria-hidden="true">←</span></button>
@@ -3254,7 +3537,7 @@
     let html = `<div class="editor-sheet" role="grid" aria-label="${escAttr(project.name)} schedule editor" style="grid-template-columns:${template}">`;
 
     // Header row
-    html += `<div class="e-head date-head" role="columnheader"><span class="head-title">DATE</span><button type="button" class="head-add" data-action="row-add" data-tip="ADD ROW&#10;Appends an empty row below the existing rows." aria-label="Add row"${roAttr}>${plusIconSvg()}</button><span class="col-resize-handle" data-resize-col="date" role="separator" aria-orientation="vertical" aria-label="Resize DATE column"></span></div>`;
+    html += `<div class="e-head date-head" role="columnheader"><span class="head-title">DATE</span><button type="button" class="head-add" data-action="row-add" data-tip="ADD ROW&#10;Inserts an empty row below the selected row (or at the bottom)." aria-label="Add row"${roAttr}>${plusIconSvg()}</button><span class="col-resize-handle" data-resize-col="date" role="separator" aria-orientation="vertical" aria-label="Resize DATE column"></span></div>`;
     cols.forEach((col, idx) => {
       const hex = col.color || COLUMN_ORDER[idx % COLUMN_ORDER.length];
       const tip = `${auditTip('TASK COLUMN', col, true)}\n\nColumns are numbered automatically. Drag the right edge to resize.`;
@@ -3642,12 +3925,11 @@
       return;
     }
     closePopover();
-    p.rows.push(createRow(state.user));
-    renderEditor({ reveal: 'bottom' });
-    markDirty();
-    const triggers = $$('#editor-scroll .date-trigger');
-    const lastTrigger = triggers[triggers.length - 1];
-    if (lastTrigger) lastTrigger.focus({ preventScroll: true });
+    const sel = normalizedCellSelection(p);
+    const newRow = addEmptyRow(p, sel ? sel.rowId : '', { selectKind: 'date' });
+    if (!newRow) return;
+    const trigger = cellElForRef({ kind: 'date', rowId: newRow.id })?.querySelector('[data-date-trigger]');
+    if (trigger) trigger.focus({ preventScroll: true });
   }
 
   function purgeIncomingReferences(project, keysSet, { skipRowId = null, skipColId = null } = {}) {
@@ -5196,6 +5478,7 @@
     const prevInput = $('#share-add-id');
     const draft = prevInput ? prevInput.value : '';
     const keepFocus = !!prevInput && document.activeElement === prevInput;
+    const shareLink = canonicalBookUrl(s.bookId);
     const ownerMeta = [s.ownerDisplayName && s.ownerDisplayName !== s.ownerUsername ? s.ownerDisplayName : '', s.ownerEmail].filter(Boolean).join(' · ') || 'Book owner';
     const ownerRow = `<div class="share-row is-owner">
       <div class="share-who"><span class="share-avatar" aria-hidden="true">${esc((s.ownerUsername || '?').slice(0, 1).toUpperCase())}</span><span class="share-id"><b>${esc(s.ownerUsername)}</b><small>${esc(ownerMeta)}</small></span></div>
@@ -5244,7 +5527,14 @@
           <div class="modal-body">
             <p class="modal-kicker">BOOK ACCESS</p>
             <h2 id="share-title">Share “${esc(s.name)}”.</h2>
-            <p class="modal-copy">Editors can change schedules, dates and columns. Viewers can open the book and read it, but not edit it. Add people by account ID or email — if the email hasn't signed in yet, access starts automatically after their first sign-in. Only the owner can manage access or delete the book.</p>
+            <p class="modal-copy">Editors can change schedules, dates and columns. Viewers can open the book and read it, but not edit it. Only the owner and the emails given access below can open this book — including through its link. Add people by email or account ID; if the email hasn't signed in yet, access starts automatically after their first sign-in with that email. Only the owner can manage access or delete the book.</p>
+            <div class="share-link-box">
+              <div class="share-link-head"><span>BOOK LINK</span><span>EMAILS WITH ACCESS ONLY</span></div>
+              <div class="share-link-row">
+                <input id="share-link-input" type="text" readonly value="${escAttr(shareLink)}" aria-label="Book link" spellcheck="false">
+                <button type="button" class="btn btn-solid share-link-copy" data-action="copy-book-link" data-book-id="${escAttr(s.bookId)}">COPY LINK</button>
+              </div>
+            </div>
             <div class="share-list">${ownerRow}${listHTML}</div>
             <form id="share-add-form" class="share-add" novalidate>
               <div class="share-add-row">
@@ -5869,6 +6159,18 @@
       case 'share-remove':
         removeShareMember(el.dataset.userId, el.dataset.username || '', el.dataset.email || '');
         break;
+      case 'copy-book-link':
+        copyBookLink(el.dataset.bookId || '');
+        break;
+      case 'copy-book-link-modal':
+        copyBookLink(el.dataset.bookId || '');
+        break;
+      case 'denied-books':
+        leaveDeniedToBooks();
+        break;
+      case 'denied-switch-account':
+        doLogout({ keepBook: true });
+        break;
       case 'open-admin':
         openAdminModal();
         break;
@@ -6230,6 +6532,11 @@
         return;
       }
 
+      if (t.matches('#share-link-input, #book-link-modal-input')) {
+        t.select();
+        return;
+      }
+
       const authTab = t.closest('[data-auth-tab]');
       if (authTab) {
         switchAuthTab(authTab.dataset.authTab);
@@ -6479,7 +6786,8 @@
           e.preventDefault();
           return;
         }
-        if (state.ui.selectedCell && state.screen === 'app' && !t.matches('input, textarea, select')) {
+        const passiveWorkInput = t.matches('[data-work-input]') && !t.closest('.work-cell.is-editing');
+        if (state.ui.selectedCell && state.screen === 'app' && (!t.matches('input, textarea, select') || passiveWorkInput)) {
           clearCellSelection();
           e.preventDefault();
           return;
@@ -6496,8 +6804,9 @@
         }
       }
 
-      // Enter while typing in a task input commits the value and moves selection to the cell below.
-      if (e.key === 'Enter' && t.matches('[data-work-input]')) {
+      // Enter while editing a task input commits the value and moves selection to the cell below.
+      // (A read-only work input can be focused by locating a Gantt bar; that is not edit mode.)
+      if (e.key === 'Enter' && t.matches('[data-work-input]') && t.closest('.work-cell.is-editing')) {
         e.preventDefault();
         const rowId = t.dataset.rowId;
         const colId = t.dataset.colId;
@@ -6517,10 +6826,35 @@
         !e.metaKey &&
         !e.altKey
       ) {
-        const typing = t.matches('input, textarea, select, [contenteditable="true"]');
+        const workInput = t.matches('[data-work-input]');
+        const typing = workInput
+          ? !!t.closest('.work-cell.is-editing')
+          : t.matches('input, textarea, select, [contenteditable="true"]');
         const ae = document.activeElement;
         const inEditor = !ae || ae === document.body || (ae instanceof Element && !!ae.closest('#editor-scroll'));
         if (!typing && inEditor) {
+          // Excel-style type-to-edit: typing any character on a selected task cell starts
+          // editing and replaces the old value with the typed character.
+          if (e.key.length === 1 && !e.isComposing) {
+            const ref = normalizedCellSelection(activeProject());
+            if (ref && ref.kind === 'work') {
+              const cellEl = cellElForRef(ref);
+              if (cellEl && enterWorkCellEdit(cellEl)) {
+                e.preventDefault();
+                const input = cellEl.querySelector('[data-work-input]');
+                if (input) {
+                  input.value = e.key;
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
+                  try {
+                    input.setSelectionRange(1, 1);
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                return;
+              }
+            }
+          }
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
             if (state.ui.selectedCell && navigateCellSelection(e.key.slice(5).toLowerCase())) {
               e.preventDefault();
@@ -6528,7 +6862,9 @@
             }
           }
           if (e.key === 'Enter') {
-            const interactive = t.closest('button, a, input, select, textarea, [contenteditable="true"]');
+            // A read-only work input focused by locating a Gantt bar is passive, not a form control
+            // that should swallow Enter — Enter still starts editing the selected cell.
+            const interactive = workInput ? null : t.closest('button, a, input, select, textarea, [contenteditable="true"]');
             const allowedTrigger = !!interactive && interactive.matches('.date-trigger, .ends-trigger');
             if (state.ui.selectedCell && (!interactive || allowedTrigger)) {
               e.preventDefault();
@@ -6767,7 +7103,22 @@
       try {
         const init = await cloud().init();
         if (init.error) setAuthError(init.error);
-        if (!init.user) return; // Signed out (or waiting for the user to read the error).
+        if (!init.user) {
+          // A book URL opened while signed out: the public demo opens directly without
+          // an account; any other book asks the visitor to sign in (after which the
+          // pending ?book=<id> route is opened and checked for access).
+          const wanted = requestedBookId();
+          if (!init.error && wanted) {
+            try {
+              const demo = await cloud().getPublicDemo();
+              if (demo && demo.id === wanted && applyGuestDemo(demo)) return;
+            } catch {
+              /* not the public demo, or offline */
+            }
+            setAuthError('Sign in with the email that was given access to open this book.', true);
+          }
+          return; // Signed out (or waiting for the user to read the error).
+        }
         await finishSignIn(init.user);
       } catch (err) {
         if (err.status !== 401) setAuthError(err.message || 'Could not reach the cloud service.');
@@ -6777,11 +7128,11 @@
 
     try {
       const data = await api('/api/me');
-      if (!data.user) return; // Signed out: stay on the access screen.
-      state.user = data.user;
-      await loadBooksList();
-      renderBooks();
-      showScreen('books');
+      if (!data.user) {
+        if (requestedBookId()) setAuthError('Sign in to open this book link.', true);
+        return; // Signed out: stay on the access screen.
+      }
+      await finishSignIn(data.user);
     } catch (err) {
       if (err.status !== 401) {
         setAuthError(err.message || 'Could not reach the local server.');

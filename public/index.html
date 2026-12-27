@@ -133,6 +133,40 @@
     </main>
   </section>
 
+  <!-- ============================== NO ACCESS ============================== -->
+  <section id="screen-denied" class="screen screen-books screen-denied" hidden>
+    <header class="books-top">
+      <div class="books-brand">
+        <span class="brand-mark">SPT</span>
+        <span class="brand-name">SIMULTANEOUS PROJECT TRACKER</span>
+      </div>
+      <div class="books-account">
+        <button type="button" class="btn-top btn-icon theme-toggle" data-action="toggle-theme" aria-label="Switch theme" data-tip="THEME&#10;Switch between dark and light.">
+          <span class="theme-icon theme-icon-sun" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.42 1.42M11.53 11.53l1.42 1.42M12.95 3.05l-1.42 1.42M4.47 11.53l-1.42 1.42" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg></span>
+          <span class="theme-icon theme-icon-moon" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M13.4 9.9A5.9 5.9 0 0 1 6.1 2.6 5.9 5.9 0 1 0 13.4 9.9Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter"/></svg></span>
+        </button>
+        <span class="account-id" id="denied-account-id">—</span>
+        <span class="account-name" id="denied-account-name">—</span>
+        <button type="button" class="btn-top" data-action="denied-switch-account">USE ANOTHER ACCOUNT</button>
+      </div>
+    </header>
+    <main class="denied-main">
+      <div class="denied-card">
+        <p class="eyebrow">BOOK LINK / ACCESS CHECK</p>
+        <h1>NO ACCESS<span>.</span></h1>
+        <p class="denied-copy" id="denied-copy">Only the book owner and the emails they have given access to can open this book.</p>
+        <div class="denied-link-wrap">
+          <span class="denied-link-label">BOOK LINK</span>
+          <code id="denied-book-link" class="denied-link"></code>
+        </div>
+        <div class="denied-actions">
+          <button type="button" class="btn btn-solid" data-action="denied-books"><span aria-hidden="true">←</span> BACK TO MY BOOKS</button>
+          <button type="button" class="btn btn-outline" data-action="denied-switch-account">SIGN IN WITH ANOTHER ACCOUNT</button>
+        </div>
+      </div>
+    </main>
+  </section>
+
   <!-- ============================== APP ============================== -->
   <section id="screen-app" class="screen screen-app" hidden>
     <header id="tabbar" class="tabbar"></header>
