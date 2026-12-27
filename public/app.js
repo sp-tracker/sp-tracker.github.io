@@ -552,12 +552,26 @@
         }
       }
     }
+    // Keep the Gantt "located" highlight on the selected cell only — never on a previously
+    // selected cell (the old cell's ring must disappear when arrow keys move the selection).
+    if (kind === 'work' && el) {
+      highlightWorkFromEditor(rowId, colId, { scrollBar: true });
+    } else {
+      clearLocatedCellHighlight();
+    }
     return el;
+  }
+
+  function clearLocatedCellHighlight() {
+    state.ui.locatedWork = null;
+    for (const cell of $$('#editor-scroll .work-cell.is-located')) cell.classList.remove('is-located');
+    for (const bar of $$('#gantt-scroll .g-bar.is-selected')) bar.classList.remove('is-selected');
   }
 
   function clearCellSelection() {
     state.ui.selectedCell = null;
     for (const el of $$('#editor-scroll .e-cell.is-selected')) el.classList.remove('is-selected');
+    clearLocatedCellHighlight();
   }
 
   function cellOrderForProject(project) {
@@ -4159,9 +4173,7 @@
 
   function clearLocatedWork() {
     if (!state.ui.locatedWork) return;
-    state.ui.locatedWork = null;
-    for (const cell of $$('#editor-scroll .work-cell.is-located')) cell.classList.remove('is-located');
-    for (const bar of $$('#gantt-scroll .g-bar.is-selected')) bar.classList.remove('is-selected');
+    clearLocatedCellHighlight();
     const active = document.activeElement;
     if (active && active.matches && active.matches('[data-work-input]')) active.blur();
   }
@@ -5849,6 +5861,7 @@
         closePopover();
         break;
       case 'cell-menu':
+        selectCell('work', el.dataset.rowId, el.dataset.colId, { scroll: false });
         togglePredecessorPanel(el.dataset.rowId, el.dataset.colId, el);
         break;
       case 'pred-add-open':
@@ -6277,13 +6290,13 @@
           e.preventDefault();
           return;
         }
-        if (state.ui.locatedWork) {
-          clearLocatedWork();
+        if (state.ui.selectedCell && state.screen === 'app' && !t.matches('input, textarea, select')) {
+          clearCellSelection();
           e.preventDefault();
           return;
         }
-        if (state.ui.selectedCell && state.screen === 'app' && !t.matches('input, textarea, select')) {
-          clearCellSelection();
+        if (state.ui.locatedWork) {
+          clearLocatedWork();
           e.preventDefault();
           return;
         }
@@ -6383,19 +6396,6 @@
     document.addEventListener('pointerdown', (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
-
-      // Clicking outside a located task/bar clears the persistent selection highlight.
-      const located = state.ui.locatedWork;
-      if (located) {
-        const barEl = t.closest('[data-action="gantt-locate"]');
-        const cellEl = t.closest('.work-cell');
-        const sameCell = !!cellEl && cellEl.dataset.rowId === located.rowId && cellEl.dataset.colId === located.colId;
-        if (!barEl && !sameCell) clearLocatedWork();
-      }
-
-      // Clicking any editor event cell also highlights its matching chart bar.
-      const clickedCell = t.closest('#editor-scroll .work-cell');
-      if (clickedCell) highlightWorkFromEditor(clickedCell.dataset.rowId, clickedCell.dataset.colId);
 
       if (tipState.target) {
         if (tipState.pinned) {

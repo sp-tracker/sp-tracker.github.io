@@ -1428,6 +1428,13 @@ svg {
   overflow: auto;
 }
 
+/* Scroll regions are click-focusable in modern browsers; don't draw a focus outline
+   around the whole editor/Gantt when the user presses a key after clicking a cell. */
+.panel-scroll:focus,
+.panel-scroll:focus-visible {
+  outline: none;
+}
+
 /* ---- Splitter: same separator as the tab bar, no visible grip ---- */
 
 .splitter {
