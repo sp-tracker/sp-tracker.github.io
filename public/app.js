@@ -237,7 +237,7 @@
       { keys: ['Alt', 'P'], desc: 'Open the Predecessor Manager for the selected task cell' },
       { keys: ['Ctrl', 'K'], desc: 'Search books, projects and tasks (⌘K on macOS)' },
       { keys: ['↑', '↓', '←', '→'], join: 'space', desc: 'Move the selected cell' },
-      { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or accept a selection' },
+      { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or close the cell menu / predecessor manager' },
       { keys: ['Esc'], desc: 'Close a menu or dialog, or clear the selected cell' },
       { keys: ['A–Z', '0–9'], join: 'space', desc: 'Start typing in the selected task cell' },
     ];
@@ -7208,34 +7208,25 @@
         }
       }
 
-      // ---- Add-predecessor panel: Enter accepts ticked picks and closes, or closes after a cell was added ----
+      // ---- Enter exits the cell menu (Alt+M) and Predecessor Manager (Alt+P);
+      // in the manager any ticked candidates are accepted first when possible.
       if (
         e.key === 'Enter' &&
+        !e.isComposing &&
         popover &&
-        popover.type === 'predadd' &&
+        (popover.type === 'predecessor' || popover.type === 'predadd') &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
         !e.shiftKey
       ) {
-        const cancelBtn = t.closest('[data-action="pred-add-cancel"]');
-        const button = t.closest('button');
-        const inAddPanel = !!t.closest('.pred-add-panel');
-        const passive = t === document.body || t.matches('.popover') || t.id === 'popover-root';
-        const allowedButton = !button || button.matches('[data-action="pred-add-selected"]');
-        if (!cancelBtn && allowedButton && (inAddPanel || passive)) {
+        e.preventDefault();
+        if (popover.type === 'predadd') {
           const picks = selectedPredecessorPicks();
-          if (picks.length) {
-            e.preventDefault();
-            acceptSelectedPredecessors({ closeAfter: true });
-            return;
-          }
-          if (popover.addedAny) {
-            e.preventDefault();
-            closePopover({ runCancel: false });
-            return;
-          }
+          if (picks.length) acceptSelectedPredecessors({ closeAfter: true });
         }
+        if (popover) closePopover({ runCancel: false });
+        return;
       }
 
       // ---- Editor keyboard shortcuts: Alt+N (row), Alt+M (cell menu), Alt+P (add predecessor), Shift+C (column) ----
