@@ -2787,8 +2787,25 @@
     return seen;
   }
 
+  function workOrderPosition(project, rowId, colId) {
+    if (!project) return -1;
+    const ri = project.rows.findIndex((r) => r.id === rowId);
+    if (ri < 0) return -1;
+    const ci = project.columns.findIndex((c) => c.id === colId);
+    if (ci < 0) return -1;
+    return ri * project.columns.length + ci;
+  }
+
+  // "Earlier" means earlier in the editor grid: a row above, or an earlier task column
+  // in the same row. Only earlier named events can be accepted as predecessors.
+  function workComesBefore(project, rowId, colId, otherRowId, otherColId) {
+    const pos = workOrderPosition(project, rowId, colId);
+    const otherPos = workOrderPosition(project, otherRowId, otherColId);
+    return pos >= 0 && otherPos >= 0 && pos < otherPos;
+  }
+
   function candidateIsEligible(project, targetKey, candKey) {
-    if (candKey === targetKey) return false;
+    if (!project || candKey === targetKey) return false;
     const { rowId, colId } = parseWorkKey(candKey);
     const srow = getRow(project, rowId);
     if (!srow || !hasWork(srow, colId)) return false;
@@ -2796,9 +2813,20 @@
     const trow = getRow(project, t.rowId);
     const tcell = trow?.cells?.[t.colId];
     if (!tcell || !tcell.value?.trim()) return false;
+    if (!workComesBefore(project, rowId, colId, t.rowId, t.colId)) return false;
     if ((tcell.predecessors || []).some((pr) => pr.key === candKey)) return false;
     if (successorKeysFrom(project, targetKey).has(candKey)) return false;
     return true;
+  }
+
+  function predecessorSearchText(w) {
+    const startText = w.date ? fmtDateShort(w.date) : '';
+    const endText = w.endDate ? fmtDateShort(w.endDate) : '';
+    return [w.colName, w.value, `row ${w.rowIndex + 1}`, w.date || '', startText, endText]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
   }
 
   function eventHistoryMeta(action) {
@@ -2879,16 +2907,20 @@
     } else if (!value) {
       addFlowHTML = `<div class="pred-empty pred-add-locked">Type a task name in this cell first. Predecessor events can only be linked to a named task.</div>`;
     } else {
-      const existing = new Set(preds.map((pr) => pr.key));
-      const reachable = successorKeysFrom(p, targetKey);
-      const candidates = listNamedWorks(p).filter((w) => !existing.has(w.key) && w.key !== targetKey && !reachable.has(w.key));
+      const candidates = listNamedWorks(p).filter((w) => candidateIsEligible(p, targetKey, w.key));
       if (!candidates.length) {
-        addFlowHTML = `<div class="pred-empty pred-add-locked">No eligible events left. Everything named is either already a predecessor, would create a circular dependency, or this is the only named event in the project.</div>`;
+        addFlowHTML = `<div class="pred-empty pred-add-locked">No eligible earlier events left. Only named events that come before this event (and are not already predecessors) can be added as predecessors.</div>`;
       } else if (pop.adding) {
+        const query = String(pop.search || '').trim().toLowerCase();
+        const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
+        let visibleCount = 0;
         const items = candidates.map((w, idx) => {
           const startText = w.date ? fmtDateShort(w.date) : 'No date';
           const endText = w.endDate ? fmtDateShort(w.endDate) : 'No date';
-          return `<div class="pred-cand">
+          const hay = predecessorSearchText(w);
+          const match = tokens.every((tok) => hay.includes(tok));
+          if (match) visibleCount += 1;
+          return `<div class="pred-cand" data-pred-search="${escAttr(hay)}"${match ? '' : ' hidden'}>
             <input type="checkbox" class="pred-check" id="pred-check-${idx}" value="${escAttr(w.key)}">
             <div class="pred-cand-main">
               <label class="pred-cand-label" for="pred-check-${idx}">
@@ -2904,9 +2936,12 @@
           </div>`;
         }).join('');
         addFlowHTML = `<div class="pred-add-panel">
-          <div class="pred-add-title"><span>CHOOSE PREDECESSOR EVENTS</span><span class="pred-count">${candidates.length}</span></div>
-          <div class="pred-candidates">${items}</div>
-          <div class="pred-add-hint">Tick one or several events, then choose whether each link uses its START or END date. Links stay inside this project.</div>
+          <div class="pred-add-title"><span>CHOOSE PREDECESSOR EVENTS</span><span class="pred-count" data-pred-search-count>${visibleCount}</span></div>
+          <div class="pred-search">
+            <input type="search" class="pred-search-input" id="pred-search" name="pred-search" placeholder="Search earlier events…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search predecessor events" value="${escAttr(pop.search || '')}">
+          </div>
+          <div class="pred-candidates">${items}<div class="pred-search-empty" data-pred-search-empty${visibleCount ? ' hidden' : ''}>No earlier events match your search.</div></div>
+          <div class="pred-add-hint">Tick one or several events, choose START or END date, then press Enter or ADD SELECTED. You can also click an earlier event cell directly. Links stay inside this project.</div>
           <div class="pred-add-actions">
             <button type="button" class="btn-mini btn-dark" data-action="pred-add-selected" data-pred-add disabled>ADD SELECTED</button>
             <button type="button" class="btn-mini" data-action="pred-add-cancel">CANCEL</button>
@@ -2957,6 +2992,118 @@
         <div class="pred-section-head"><span>EVENT HISTORY</span><span class="pred-count">${hist.length}</span></div>
         ${historyHTML}
       </div>`;
+  }
+
+  function applyPredecessorSearchFilter(query) {
+    if (!popover || popover.type !== 'predecessor') return;
+    popover.search = String(query ?? '');
+    const panel = popoverRoot().firstElementChild;
+    if (!panel || !popover.adding) return;
+    const tokens = popover.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let visible = 0;
+    for (const card of $$('.pred-cand', panel)) {
+      const hay = card.dataset.predSearch || '';
+      const match = tokens.every((tok) => hay.includes(tok));
+      card.hidden = !match;
+      if (match) visible += 1;
+    }
+    const countEl = panel.querySelector('[data-pred-search-count]');
+    if (countEl) countEl.textContent = String(visible);
+    const emptyEl = panel.querySelector('[data-pred-search-empty]');
+    if (emptyEl) emptyEl.hidden = visible > 0;
+  }
+
+  function focusPredecessorSearch() {
+    requestAnimationFrame(() => {
+      const input = $('#pred-search');
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      try {
+        input.select();
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+
+  function selectedPredecessorPicks() {
+    const panel = popoverRoot().firstElementChild;
+    if (!panel) return [];
+    return $$('.pred-check:checked', panel).map((c) => {
+      const card = c.closest('.pred-cand');
+      const anchor = card?.querySelector('.pred-anchor-radio:checked')?.value === 'end' ? 'end' : 'start';
+      return { key: c.value, anchor };
+    });
+  }
+
+  function acceptSelectedPredecessors({ closeAfter = false } = {}) {
+    if (!popover || popover.type !== 'predecessor') return false;
+    const picks = selectedPredecessorPicks();
+    if (!picks.length) return false;
+    const added = addPredecessors(popover, picks);
+    if (!added) return false;
+    markDirty();
+    queueGanttChartRender();
+    if (closeAfter) {
+      closePopover({ runCancel: false });
+    } else {
+      popover.adding = false;
+      popover.search = '';
+      rerenderPopoverPreservingScroll();
+    }
+    return true;
+  }
+
+  // While the "Add predecessor" flow is active, clicking an earlier named task cell
+  // adds it as a predecessor (START date) and keeps the menu open. Other cells are ignored.
+  function handlePredecessorCellPick(cellEl) {
+    if (!popover || popover.type !== 'predecessor' || !popover.adding) return false;
+    if (!cellEl || !cellEl.classList.contains('work-cell')) return false;
+    const p = activeProject();
+    if (!p) return false;
+    const rowId = cellEl.dataset.rowId || '';
+    const colId = cellEl.dataset.colId || '';
+    if (!rowId || !colId) return false;
+    const targetKey = workKey(popover.rowId, popover.colId);
+    const key = workKey(rowId, colId);
+    if (!candidateIsEligible(p, targetKey, key)) return false;
+    const added = addPredecessors(popover, [{ key, anchor: 'start' }]);
+    if (!added) return false;
+    markDirty();
+    rerenderPopoverPreservingScroll();
+    queueGanttChartRender();
+    return true;
+  }
+
+  function openPredecessorForSelected({ adding = false } = {}) {
+    const p = activeProject();
+    const ref = normalizedCellSelection(p);
+    if (!p || !ref || ref.kind !== 'work') return false;
+    const cellEl = cellElForRef(ref);
+    const btn = cellEl?.querySelector('.menu-btn');
+    if (!cellEl || !btn) return false;
+    const key = `${ref.rowId}:${ref.colId}`;
+    const sameOpen = popover && popover.type === 'predecessor' && popover.key === key;
+    if (sameOpen) {
+      if (adding && !popover.adding) {
+        popover.adding = true;
+        popover.search = '';
+        rerenderPopoverPreservingScroll();
+        focusPredecessorSearch();
+      } else if (adding) {
+        focusPredecessorSearch();
+      }
+      return true;
+    }
+    closePopover({ runCancel: false });
+    togglePredecessorPanel(ref.rowId, ref.colId, btn);
+    if (adding && popover && popover.type === 'predecessor') {
+      popover.adding = true;
+      popover.search = '';
+      rerenderPopoverPreservingScroll();
+      focusPredecessorSearch();
+    }
+    return true;
   }
 
   function setCellDone(rowId, colId, done) {
@@ -3012,6 +3159,7 @@
       className: 'popover-pred',
       historyOpen: false,
       adding: false,
+      search: '',
       render: () => predecessorPanelHTML(pop),
     };
     openPopover(pop, anchorEl);
@@ -3917,7 +4065,7 @@
     markDirty();
   }
 
-  function addRow() {
+  function addRow(forceEnd = false) {
     if (!ensureCanEdit()) return;
     const p = activeProject();
     if (!p) {
@@ -3925,7 +4073,7 @@
       return;
     }
     closePopover();
-    const sel = normalizedCellSelection(p);
+    const sel = forceEnd ? null : normalizedCellSelection(p);
     const newRow = addEmptyRow(p, sel ? sel.rowId : '', { selectKind: 'date' });
     if (!newRow) return;
     const trigger = cellElForRef({ kind: 'date', rowId: newRow.id })?.querySelector('[data-date-trigger]');
@@ -6349,32 +6497,19 @@
       case 'pred-add-open':
         if (!popover || popover.type !== 'predecessor') break;
         popover.adding = true;
+        popover.search = '';
         rerenderPopoverPreservingScroll();
+        focusPredecessorSearch();
         break;
       case 'pred-add-cancel':
         if (!popover || popover.type !== 'predecessor') break;
         popover.adding = false;
+        popover.search = '';
         rerenderPopoverPreservingScroll();
         break;
-      case 'pred-add-selected': {
-        if (!popover || popover.type !== 'predecessor') break;
-        const panel = popoverRoot().firstElementChild;
-        if (!panel) break;
-        const picks = $$('.pred-check:checked', panel).map((c) => {
-          const card = c.closest('.pred-cand');
-          const anchor = card?.querySelector('.pred-anchor-radio:checked')?.value === 'end' ? 'end' : 'start';
-          return { key: c.value, anchor };
-        });
-        if (!picks.length) break;
-        const added = addPredecessors(popover, picks);
-        if (added) {
-          popover.adding = false;
-          markDirty();
-          rerenderPopoverPreservingScroll();
-          queueGanttChartRender();
-        }
+      case 'pred-add-selected':
+        acceptSelectedPredecessors({ closeAfter: false });
         break;
-      }
       case 'pred-remove': {
         if (!popover || popover.type !== 'predecessor') break;
         if (removePredecessor(popover, el.dataset.predKey)) {
@@ -6543,6 +6678,16 @@
         return;
       }
 
+      // Add-predecessor mode: clicking an editor cell picks an earlier event instead of
+      // selecting/editing that cell, and never closes the predecessor menu by itself.
+      if (popover && popover.type === 'predecessor' && popover.adding) {
+        const pickCell = t.closest('#editor-scroll .e-cell[data-row-id]');
+        if (pickCell) {
+          handlePredecessorCellPick(pickCell);
+          return;
+        }
+      }
+
       const zoomEditBtn = t.closest('[data-zoom-edit]');
       if (zoomEditBtn) {
         startZoomEdit(zoomEditBtn);
@@ -6662,6 +6807,10 @@
       if (!(t instanceof Element)) return;
       if (t.matches('#search-input')) {
         updateSearchQuery(t.value);
+        return;
+      }
+      if (t.matches('.pred-search-input')) {
+        applyPredecessorSearchFilter(t.value);
         return;
       }
       if (t.matches('[data-work-input]')) {
@@ -6804,6 +6953,76 @@
         }
       }
 
+      // ---- Add-predecessor mode: Enter accepts the ticked predecessor(s) and closes the menu ----
+      if (
+        e.key === 'Enter' &&
+        popover &&
+        popover.type === 'predecessor' &&
+        popover.adding &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const cancelBtn = t.closest('[data-action="pred-add-cancel"]');
+        const button = t.closest('button');
+        const inAddPanel = !!t.closest('.pred-add-panel');
+        const passive = t === document.body || t.matches('.popover') || t.id === 'popover-root';
+        const allowedButton = !button || button.matches('[data-action="pred-add-selected"]');
+        if (!cancelBtn && allowedButton && (inAddPanel || passive)) {
+          const picks = selectedPredecessorPicks();
+          if (picks.length) {
+            e.preventDefault();
+            acceptSelectedPredecessors({ closeAfter: true });
+            return;
+          }
+        }
+      }
+
+      // ---- Editor keyboard shortcuts (Shift+R / Shift+Alt+R / Shift+C / Shift+E / Shift+A) ----
+      {
+        const el = t;
+        const inputType = el.matches('input') ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
+        const typing = el.matches('textarea, select, [contenteditable="true"]') ||
+          (el.matches('input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color'].includes(inputType));
+        const letter = e.code && /^Key[A-Z]$/.test(e.code)
+          ? e.code.slice(3).toLowerCase()
+          : (e.key && e.key.length === 1 ? e.key.toLowerCase() : '');
+        if (
+          e.shiftKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !typing &&
+          state.screen === 'app' &&
+          state.activeBook &&
+          $('#modal-root') &&
+          $('#modal-root').hidden
+        ) {
+          if (letter === 'r') {
+            e.preventDefault();
+            addRow(e.altKey === true);
+            return;
+          }
+          if (letter === 'c' && !e.altKey) {
+            e.preventDefault();
+            addColumn();
+            return;
+          }
+          if (letter === 'e' && !e.altKey) {
+            if (openPredecessorForSelected({ adding: false })) {
+              e.preventDefault();
+              return;
+            }
+          }
+          if (letter === 'a' && !e.altKey) {
+            if (openPredecessorForSelected({ adding: true })) {
+              e.preventDefault();
+              return;
+            }
+          }
+        }
+      }
+
       // Enter while editing a task input commits the value and moves selection to the cell below.
       // (A read-only work input can be focused by locating a Gantt bar; that is not edit mode.)
       if (e.key === 'Enter' && t.matches('[data-work-input]') && t.closest('.work-cell.is-editing')) {
@@ -6931,7 +7150,9 @@
       }
 
       if (popover && !popoverRoot().contains(t) && !t.closest('[data-pop-trigger]')) {
-        closePopover();
+        const addingPred = popover.type === 'predecessor' && popover.adding;
+        const pickCell = addingPred && t.closest('#editor-scroll .e-cell[data-row-id]');
+        if (!pickCell) closePopover();
       }
 
       const tabMenuWrap = $('#tab-menu-wrap');

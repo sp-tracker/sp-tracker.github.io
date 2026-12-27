@@ -3068,6 +3068,11 @@ body.is-resizing-row * {
   overscroll-behavior: contain;
 }
 
+/* Let the predecessor list's wheel/touch scroll chain to the whole popover at its ends. */
+.popover .pred-candidates {
+  overscroll-behavior: auto;
+}
+
 .popover-head {
   position: sticky;
   top: 0;
@@ -3991,6 +3996,42 @@ body.is-resizing-row * {
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.07em;
+}
+
+.pred-search {
+  margin-bottom: 8px;
+}
+
+.pred-search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  background: #090a0d;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  outline: none;
+}
+
+.pred-search-input::placeholder {
+  color: var(--muted);
+}
+
+.pred-search-input:focus {
+  border-color: var(--ink);
+}
+
+.pred-cand[hidden] {
+  display: none;
+}
+
+.pred-search-empty {
+  padding: 14px 10px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
 }
 
 .pred-add-actions {
@@ -7477,6 +7518,11 @@ html[data-theme="light"] .share-link-box {
 }
 
 html[data-theme="light"] .share-link-row input {
+  background: #ffffff;
+  color: var(--ink);
+}
+
+html[data-theme="light"] .pred-search-input {
   background: #ffffff;
   color: var(--ink);
 }
