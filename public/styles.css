@@ -2209,7 +2209,8 @@ body.is-resizing-row * {
   flex: 0 0 auto;
   height: 40px;
   overflow: hidden;
-  border-right: 1px solid var(--line);
+  border-right: 0;
+  box-shadow: inset -1px 0 0 var(--line);
   background-color: #0b0c0f;
   background-image: var(--dot-bg);
   background-size: 12px 12px;
@@ -2227,9 +2228,11 @@ body.is-resizing-row * {
   align-items: center;
   flex: 0 0 auto;
   height: 100%;
+  min-width: 0;
   overflow: hidden;
   padding: 0 6px;
-  border-right: 1px solid var(--line);
+  border-right: 0;
+  box-shadow: inset -1px 0 0 var(--line);
   background: transparent;
   color: var(--muted);
   font-family: var(--font-mono);
@@ -2240,7 +2243,7 @@ body.is-resizing-row * {
 }
 
 .g-months .g-month:last-child {
-  border-right: 0;
+  box-shadow: none;
 }
 
 .g-days {
@@ -2254,9 +2257,11 @@ body.is-resizing-row * {
   justify-content: center;
   gap: 3px;
   flex: 0 0 auto;
+  min-width: 0;
   height: 100%;
   overflow: hidden;
-  border-right: 1px solid rgba(244, 245, 247, 0.07);
+  border-right: 0;
+  box-shadow: inset -1px 0 0 rgba(244, 245, 247, 0.07);
   background: #0b0c0f;
   color: var(--ink);
   font-family: var(--font-mono);
@@ -2273,15 +2278,6 @@ body.is-resizing-row * {
 
 .g-day.is-weekend {
   background: #101216;
-}
-
-.g-day.is-today {
-  background: var(--ink);
-  color: var(--accent-ink);
-}
-
-.g-day.is-today .g-dow {
-  color: rgba(7, 8, 10, 0.6);
 }
 
 .g-body {
@@ -3985,6 +3981,13 @@ body.is-resizing-row * {
   border-top: 1px solid var(--line);
 }
 
+/* Dedicated Add Predecessor popover: the panel fills the popover body directly. */
+.popover-predadd .pred-add-panel {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 .pred-add-title {
   display: flex;
   align-items: center;
@@ -5460,6 +5463,68 @@ body.is-readonly .empty-state [data-action="add-project"] {
 .modal-share .modal-copy,
 .modal-admin .modal-copy {
   max-width: none;
+}
+
+/* ---- Keyboard shortcuts dialog ---- */
+.modal-shortcuts {
+  width: min(640px, 100%);
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-strong);
+  background: #090a0d;
+}
+
+.shortcut-row {
+  display: grid;
+  grid-template-columns: 178px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.shortcut-row:last-child {
+  border-bottom: 0;
+}
+
+.shortcut-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.shortcut-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 23px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  background: #15171c;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.shortcut-plus {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.shortcut-desc {
+  color: #c4c8cf;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
 }
 
 .share-link-box {
@@ -7525,4 +7590,23 @@ html[data-theme="light"] .share-link-row input {
 html[data-theme="light"] .pred-search-input {
   background: #ffffff;
   color: var(--ink);
+}
+
+html[data-theme="light"] .shortcut-list {
+  background: #f1f3f6;
+}
+
+html[data-theme="light"] .shortcut-keys kbd {
+  background: #ffffff;
+}
+
+html[data-theme="light"] .shortcut-desc {
+  color: #3c4350;
+}
+
+@media (max-width: 620px) {
+  .shortcut-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
 }
