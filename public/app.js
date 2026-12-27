@@ -330,6 +330,7 @@
   let ganttResizeDrag = null;
 
   let popover = null;
+  let popoverDrag = null;
   let modalKind = null;
   let toastTimer = null;
   let searchState = null;
@@ -2200,8 +2201,63 @@
 
   const popoverRoot = () => $('#popover-root');
 
+  function clampPopoverPosition(el, left, top) {
+    const margin = 4;
+    const maxLeft = Math.max(margin, window.innerWidth - el.offsetWidth - margin);
+    const maxTop = Math.max(margin, window.innerHeight - el.offsetHeight - margin);
+    return { left: clamp(left, margin, maxLeft), top: clamp(top, margin, maxTop) };
+  }
+
+  function onPopoverDragMove(e) {
+    if (!popoverDrag) return;
+    const el = popoverDrag.el;
+    if (!el || !el.isConnected) {
+      endPopoverDrag();
+      return;
+    }
+    const pos = clampPopoverPosition(el, e.clientX - popoverDrag.offsetX, e.clientY - popoverDrag.offsetY);
+    popoverDrag.left = pos.left;
+    popoverDrag.top = pos.top;
+    if (popoverDrag.popover) popoverDrag.popover.dragPos = { left: pos.left, top: pos.top };
+    el.style.left = `${Math.round(pos.left)}px`;
+    el.style.top = `${Math.round(pos.top)}px`;
+  }
+
+  function endPopoverDrag() {
+    if (!popoverDrag) return;
+    const drag = popoverDrag;
+    popoverDrag = null;
+    drag.el?.classList.remove('is-dragging');
+    document.body.classList.remove('is-dragging-popover');
+    window.removeEventListener('pointermove', onPopoverDragMove);
+    window.removeEventListener('pointerup', endPopoverDrag);
+    window.removeEventListener('pointercancel', endPopoverDrag);
+    window.removeEventListener('blur', endPopoverDrag);
+  }
+
+  function startPopoverDrag(e, el, pop) {
+    if (!el || !pop) return;
+    const r = el.getBoundingClientRect();
+    popoverDrag = {
+      el,
+      popover: pop,
+      offsetX: e.clientX - r.left,
+      offsetY: e.clientY - r.top,
+      left: r.left,
+      top: r.top,
+    };
+    pop.dragPos = { left: r.left, top: r.top };
+    el.classList.add('is-dragging');
+    document.body.classList.add('is-dragging-popover');
+    window.addEventListener('pointermove', onPopoverDragMove);
+    window.addEventListener('pointerup', endPopoverDrag);
+    window.addEventListener('pointercancel', endPopoverDrag);
+    window.addEventListener('blur', endPopoverDrag);
+  }
+
   function closePopover({ runCancel = true } = {}) {
     if (!popover) return;
+    endPopoverDrag();
     const old = popover;
     popover = null;
     const root = popoverRoot();
@@ -2222,6 +2278,13 @@
     if (window.matchMedia('(max-width: 760px)').matches) {
       el.style.left = '';
       el.style.top = '';
+      return;
+    }
+    if (popover.dragPos) {
+      const pos = clampPopoverPosition(el, popover.dragPos.left, popover.dragPos.top);
+      popover.dragPos = { left: pos.left, top: pos.top };
+      el.style.left = `${Math.round(pos.left)}px`;
+      el.style.top = `${Math.round(pos.top)}px`;
       return;
     }
     const anchor = popover.anchorEl;
@@ -2267,6 +2330,7 @@
     if (popover) closePopover();
     hideTooltip();
     popover = next;
+    popover.openedAt = performance.now();
     if (anchorEl) popover.anchorEl = anchorEl;
     if (!popover.anchorEl && anchorEl) popover.anchorEl = anchorEl;
     renderPopover();
@@ -2834,8 +2898,8 @@
     return ri * project.columns.length + ci;
   }
 
-  // "Earlier" means earlier in the editor grid: a row above, or an earlier task column
-  // in the same row. Only earlier named events can be accepted as predecessors.
+  // Undated fallback: earlier in the editor grid means a row above, or an earlier
+  // task column in the same row. Dated events compare by date instead (same day allowed).
   function workComesBefore(project, rowId, colId, otherRowId, otherColId) {
     const pos = workOrderPosition(project, rowId, colId);
     const otherPos = workOrderPosition(project, otherRowId, otherColId);
@@ -2850,8 +2914,16 @@
     const t = parseWorkKey(targetKey);
     const trow = getRow(project, t.rowId);
     const tcell = trow?.cells?.[t.colId];
-    if (!tcell || !tcell.value?.trim()) return false;
-    if (!workComesBefore(project, rowId, colId, t.rowId, t.colId)) return false;
+    if (!trow || !tcell || !tcell.value?.trim()) return false;
+    // Predecessors are events on or before the target's date (same-day events are allowed
+    // regardless of row/column order). Undated rows keep the old grid-order fallback.
+    const candDate = isValidDate(srow.date) ? srow.date : '';
+    const targetDate = isValidDate(trow.date) ? trow.date : '';
+    if (candDate && targetDate) {
+      if (candDate > targetDate) return false;
+    } else if (!workComesBefore(project, rowId, colId, t.rowId, t.colId)) {
+      return false;
+    }
     if ((tcell.predecessors || []).some((pr) => pr.key === candKey)) return false;
     if (successorKeysFrom(project, targetKey).has(candKey)) return false;
     return true;
@@ -2947,7 +3019,7 @@
     } else {
       const candidates = listNamedWorks(p).filter((w) => candidateIsEligible(p, targetKey, w.key));
       if (!candidates.length) {
-        addFlowHTML = `<div class="pred-empty pred-add-locked">No eligible earlier events left. Only named events that come before this event (and are not already predecessors) can be added as predecessors.</div>`;
+        addFlowHTML = `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already predecessors) can be added as predecessors.</div>`;
       } else {
         addFlowHTML = `<div class="pred-add-open-row">
           <button type="button" class="btn-mini btn-dark btn-add-pred" data-action="pred-add-open">+ ADD PREDECESSOR</button>
@@ -3037,15 +3109,15 @@
       .join('');
     const bodyHTML = candidates.length
       ? `<div class="pred-search">
-          <input type="search" class="pred-search-input" id="pred-search" name="pred-search" placeholder="Search earlier events…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search predecessor events" value="${escAttr(pop.search || '')}">
+          <input type="search" class="pred-search-input" id="pred-search" name="pred-search" placeholder="Search events…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search predecessor events" value="${escAttr(pop.search || '')}">
         </div>
-        <div class="pred-candidates">${items}<div class="pred-search-empty" data-pred-search-empty${visibleCount ? ' hidden' : ''}>No earlier events match your search.</div></div>
-        <div class="pred-add-hint">Tick one or several events, choose START or END date, then press Enter or ADD SELECTED. You can also click an earlier event cell directly. Clicking empty space closes this panel. Links stay inside this project.</div>
+        <div class="pred-candidates">${items}<div class="pred-search-empty" data-pred-search-empty${visibleCount ? ' hidden' : ''}>No events match your search.</div></div>
+        <div class="pred-add-hint">Tick one or several events (dated on or before this event), choose START or END date, then press Enter or ADD SELECTED. You can also click an eligible cell directly. Clicking empty space closes this panel. Drag the header to move it. Links stay inside this project.</div>
         <div class="pred-add-actions">
           <button type="button" class="btn-mini btn-dark" data-action="pred-add-selected" data-pred-add disabled>ADD SELECTED</button>
           <button type="button" class="btn-mini" data-action="pred-add-cancel">CANCEL</button>
         </div>`
-      : `<div class="pred-empty pred-add-locked">No eligible earlier events left. Only named events that come before this event (and are not already predecessors) can be added as predecessors.</div>
+      : `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already predecessors) can be added as predecessors.</div>
         <div class="pred-add-actions"><button type="button" class="btn-mini" data-action="pred-add-cancel">CANCEL</button></div>`;
     return `<div class="popover-head">
         <span class="popover-head-title">ADD PREDECESSOR</span>
@@ -3122,8 +3194,9 @@
     return true;
   }
 
-  // While the Add Predecessor panel is active, clicking an earlier named task cell
-  // adds it as a predecessor (START date) and keeps the panel open. Other cells are ignored.
+  // While the Add Predecessor panel is active, clicking an eligible named task cell
+  // (dated on or before the target) adds it as a predecessor (START date) and keeps
+  // the panel open. Later, undated-empty or already-linked cells are ignored.
   function handlePredecessorCellPick(cellEl) {
     if (!popover || popover.type !== 'predadd') return false;
     if (!cellEl || !cellEl.classList.contains('work-cell')) return false;
@@ -4995,8 +5068,15 @@
     const bottomBound = sr.bottom - 6;
     let dx = 0;
     let dy = 0;
-    if (br.left < leftBound) dx = br.left - leftBound - 4;
-    else if (br.right > rightBound) dx = br.right - rightBound + 4;
+    // A bar wider than the visible timeline cannot be shown in full; align its start
+    // instead of jumping to its end (which hides the start behind the sticky axis).
+    if (br.width > Math.max(0, rightBound - leftBound)) {
+      dx = br.left - leftBound - 4;
+    } else if (br.left < leftBound) {
+      dx = br.left - leftBound - 4;
+    } else if (br.right > rightBound) {
+      dx = br.right - rightBound + 4;
+    }
     if (br.top < topBound) dy = br.top - topBound - 4;
     else if (br.bottom > bottomBound) dy = br.bottom - bottomBound + 4;
     if (dx) gs.scrollLeft += dx;
@@ -6828,11 +6908,12 @@
         return;
       }
 
-      // Add-predecessor panel: clicking an editor cell picks an earlier event instead of
+      // Add-predecessor panel: clicking an editor cell body picks an event instead of
       // selecting/editing that cell, and never closes the add-predecessor panel by itself.
+      // Cell tools (3-dot menu, conflict badge) keep their normal behavior.
       if (popover && popover.type === 'predadd') {
         const pickCell = t.closest('#editor-scroll .e-cell[data-row-id]');
-        if (pickCell) {
+        if (pickCell && !t.closest('.cell-tools')) {
           handlePredecessorCellPick(pickCell);
           return;
         }
@@ -7296,6 +7377,22 @@
       const t = e.target;
       if (!(t instanceof Element)) return;
 
+      // Drag the Add Predecessor panel by its header or target context bar.
+      if (popover && popover.type === 'predadd' && !isMobileUi()) {
+        const dragHandle =
+          t.closest('#popover-root .popover-predadd .popover-head') ||
+          t.closest('#popover-root .popover-predadd .pred-context');
+        if (dragHandle && !t.closest('.pop-close')) {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          const panel = popoverRoot().firstElementChild;
+          if (panel) {
+            e.preventDefault();
+            startPopoverDrag(e, panel, popover);
+            return;
+          }
+        }
+      }
+
       if (tipState.target) {
         if (tipState.pinned) {
           if (!tipState.target.contains(t)) hideTooltip();
@@ -7374,12 +7471,18 @@
       if (popover) {
         const insidePopover = t instanceof Element && popoverRoot().contains(t);
         if (!insidePopover) {
-          // Wheel/trackpad scrolling on a popover that sits above the Gantt chart must not
-          // dismiss it if scroll chaining reaches the chart underneath while the pointer is
-          // still over the popover.
-          const popEl = popoverRoot().firstElementChild;
-          const pointerOnPopover = !!(popEl && popEl.matches(':hover'));
-          if (!pointerOnPopover) closePopover();
+          // Selecting a cell can programmatically scroll the editor/Gantt just before its
+          // three-dot menu opens; that queued scroll event must not instantly close the menu.
+          const fromPanel = t instanceof Element && !!t.closest('#editor-scroll, #gantt-scroll');
+          const justOpened = performance.now() - (popover.openedAt || 0) < 400;
+          if (!(fromPanel && justOpened)) {
+            // Wheel/trackpad scrolling on a popover that sits above the Gantt chart must not
+            // dismiss it if scroll chaining reaches the chart underneath while the pointer is
+            // still over the popover.
+            const popEl = popoverRoot().firstElementChild;
+            const pointerOnPopover = !!(popEl && popEl.matches(':hover'));
+            if (!pointerOnPopover) closePopover();
+          }
         }
       }
     }, true);

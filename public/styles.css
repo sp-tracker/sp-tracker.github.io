@@ -3988,6 +3988,29 @@ body.is-resizing-row * {
   border-top: 0;
 }
 
+.popover-predadd .popover-head,
+.popover-predadd .pred-context {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.popover-predadd .popover-head .pop-close {
+  cursor: pointer;
+}
+
+.popover-predadd.is-dragging .popover-head,
+.popover-predadd.is-dragging .pred-context {
+  cursor: grabbing;
+}
+
+body.is-dragging-popover {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .pred-add-title {
   display: flex;
   align-items: center;
