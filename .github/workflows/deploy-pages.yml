@@ -27,6 +27,20 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
+      - name: Stamp asset cache-busters
+        run: |
+          node -e '
+            const fs = require("fs");
+            const v = process.env.GITHUB_SHA.slice(0, 7);
+            const files = ["public/index.html", "public/privacy.html", "public/terms.html"];
+            const re = /(href|src)="\.\/(styles\.css|theme\.js|cloud\.js|app\.js|config\.js)(?:\?v=[^"]*)?"/g;
+            for (const f of files) {
+              const before = fs.readFileSync(f, "utf8");
+              const after = before.replace(re, (m, attr, file) => `${attr}="./${file}?v=${v}"`);
+              if (after !== before) fs.writeFileSync(f, after);
+            }
+          '
+
       - name: Upload static site (public/)
         uses: actions/upload-pages-artifact@v3
         with:

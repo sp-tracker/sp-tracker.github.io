@@ -7156,3 +7156,13 @@ html[data-theme="light"] .search-foot {
 html[data-theme="light"] .tabbar-icon-btn:hover {
   background: rgba(23, 28, 36, 0.07);
 }
+
+/* Gantt footer / mobile sheet project chips (inline --chip-bg is dark-mixed, so recompute for light) */
+html[data-theme="light"] .view-chip {
+  background: color-mix(in srgb, var(--chip-color, #8a94a4) 15%, #f2f4f7);
+  color: var(--ink);
+}
+
+html[data-theme="light"] .view-chip .chip-swatch {
+  border-color: rgba(23, 28, 36, 0.3);
+}

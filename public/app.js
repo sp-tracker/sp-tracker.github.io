@@ -3994,7 +3994,7 @@
 
   function chipHTML(project, { removable = false } = {}) {
     const hex = project.color || TAB_ORDER[0];
-    return `<span class="view-chip" style="--chip-bg:${mixColor(hex, 0.22, DARK_SURFACE)};--chip-swatch:${rgba(hex, 0.88)}" data-tip="PROJECT / ${escAttr(project.name)}&#10;Tab color: ${escAttr(colorName(hex).toUpperCase())}">
+    return `<span class="view-chip" style="--chip-bg:${mixColor(hex, 0.22, DARK_SURFACE)};--chip-color:${hex};--chip-swatch:${rgba(hex, 0.88)}" data-tip="PROJECT / ${escAttr(project.name)}&#10;Tab color: ${escAttr(colorName(hex).toUpperCase())}">
       <span class="chip-swatch" aria-hidden="true"></span>
       <span class="chip-name">${esc(project.name)}</span>
       ${removable ? `<button type="button" class="chip-x" data-action="gantt-chip-remove" data-project-id="${escAttr(project.id)}" aria-label="Remove ${escAttr(project.name)} from Gantt view">×</button>` : ''}
