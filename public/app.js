@@ -1988,8 +1988,7 @@
   function itemHistoryHTML(history, historyOpen) {
     const list = [...history].reverse();
     if (!list.length) return `<div class="menu-empty">No history recorded yet.</div>`;
-    const isLong = list.length > 3;
-    if (isLong && !historyOpen) {
+    if (!historyOpen) {
       return `<button type="button" class="btn-mini history-toggle-btn" data-action="item-history-toggle" aria-expanded="false">SHOW ${list.length} HISTORY ENTRIES ▾</button>`;
     }
     const items = list.map((h) => {
@@ -2000,7 +1999,7 @@
         <div class="history-meta">${esc(fmtDateTime(h.at))}<br>BY ${esc(h.byUsername || 'unknown')} · ID ${esc(fmtUserRef(h.by || 'unknown'))}</div>
       </div>`;
     }).join('');
-    const hideRow = isLong ? `<div class="history-hide-row"><button type="button" class="btn-mini" data-action="item-history-toggle" aria-expanded="true">HIDE HISTORY ▴</button></div>` : '';
+    const hideRow = `<div class="history-hide-row"><button type="button" class="btn-mini" data-action="item-history-toggle" aria-expanded="true">HIDE HISTORY ▴</button></div>`;
     return `<div class="history-list">${items}</div>${hideRow}`;
   }
 
@@ -2557,7 +2556,6 @@
     const targetKey = workKey(row.id, col.id);
     const preds = cell?.predecessors || [];
     const hist = [...(cell?.history || [])].reverse();
-    const isLong = hist.length > 3;
     const dateText = isValidDate(row.date) ? fmtDateShort(row.date) : 'No date';
     const ro = isReadOnly();
     const isDone = cell?.done === true && !!value;
@@ -2645,7 +2643,7 @@
     let historyHTML = '';
     if (!hist.length) {
       historyHTML = `<div class="pred-empty">No history recorded for this event yet.</div>`;
-    } else if (isLong && !pop.historyOpen) {
+    } else if (!pop.historyOpen) {
       historyHTML = `<button type="button" class="btn-mini history-toggle-btn" data-action="pred-history-toggle" aria-expanded="false">SHOW ${hist.length} HISTORY ENTRIES ▾</button>`;
     } else {
       const items = hist.map((h) => {
@@ -2658,7 +2656,7 @@
           <div class="history-meta">${esc(fmtDateTime(h.at))}<br>BY ${esc(h.byUsername || 'unknown')} · ID ${esc(fmtUserRef(h.by || 'unknown'))}</div>
         </div>`;
       }).join('');
-      historyHTML = `<div class="history-list">${items}</div>${isLong ? `<div class="history-hide-row"><button type="button" class="btn-mini" data-action="pred-history-toggle" aria-expanded="true">HIDE HISTORY ▴</button></div>` : ''}`;
+      historyHTML = `<div class="history-list">${items}</div><div class="history-hide-row"><button type="button" class="btn-mini" data-action="pred-history-toggle" aria-expanded="true">HIDE HISTORY ▴</button></div>`;
     }
 
     return `<div class="popover-head">
@@ -2808,7 +2806,6 @@
     pushHistory(cell, 'predecessor-removed', `Predecessor removed · ${label} (${anchor} date)`, u, at);
     touchAudit(cell, u, at);
     updateWorkCellAuditDom(pop.rowId, pop.colId, cell);
-    if ((cell.history || []).length <= 3) pop.historyOpen = false;
     return true;
   }
 
@@ -4079,11 +4076,11 @@
       const barColor = rgba(hex, 0.74);
       const startIdx = dateIndex.get(w.date) ?? 0;
       const span = Math.max(1, w.spanDays || 1);
-      const isMultiDay = !!(w.endDate && w.endDate > w.date);
       const spanW = span * dayW;
-      // Multi-day bars fill the date columns edge-to-edge: start edge → end edge.
-      const barW = isMultiDay ? Math.max(2.5, spanW) : Math.max(2.5, spanW * 0.84);
-      const padX = isMultiDay ? 0 : Math.max(0, (spanW - barW) / 2);
+      // Keep the same small gap on both sides of single- and multi-day bars.
+      const gapX = dayW * 0.08;
+      const barW = Math.max(2.5, spanW - gapX * 2);
+      const padX = Math.max(0, (spanW - barW) / 2);
       const left = startIdx * dayW + padX;
       const barH = Math.max(7, Math.min(rowH - 4, rowH * 0.66));
       const top = metric.top + (rowH - barH) / 2;
@@ -6297,6 +6294,15 @@
           return;
         }
         if (!infoEl && tipState.pinned) hideTooltip();
+      }
+
+      // Clicking empty space clears the selected editor cell, same as pressing Escape.
+      if (
+        state.ui.selectedCell &&
+        state.screen === 'app' &&
+        !t.closest('#modal-root, #popover-root, #tab-menu, #tab-menu-wrap, #tooltip')
+      ) {
+        clearCellSelection();
       }
     });
 
