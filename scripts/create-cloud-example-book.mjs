@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || 'sadmansajid@iut-dhaka.edu').trim().toLowerCase();
+const PUBLIC_DEMO = process.env.PUBLIC_DEMO === '1';
 const BOOK_NAME = 'Solar Rooftop Programme — Example';
 
 if (!SUPABASE_URL || !SERVICE_KEY) {
@@ -391,6 +392,10 @@ const payload = {
   updated_by: owner.id,
   updated_by_username: owner.username,
 };
+if (PUBLIC_DEMO) {
+  payload.is_public = true;
+  payload.is_demo = true;
+}
 const ins = await sbFetch(`${SUPABASE_URL}/rest/v1/books`, {
   method: 'POST',
   headers: { ...svcHeaders, Prefer: 'return=representation' },

@@ -25,6 +25,7 @@
     'updated_at',
     'updated_by',
     'updated_by_username',
+    'is_public',
     'owner:profiles!books_owner_id_fkey(username,display_name,email)',
     'book_members(user_id,role)',
   ].join(',');
@@ -527,6 +528,7 @@
       name: row.name,
       ...summary,
       role,
+      isPublic: row.is_public === true,
       ownerId: row.owner_id,
       ownerUsername: owner ? owner.username : '',
       ownerDisplayName: owner ? owner.display_name : '',
@@ -559,6 +561,26 @@
       throw new CloudError('Book not found, or you no longer have access to it.', 404, 'not_found');
     }
     return mapBookRow(rows[0], user, { includeState: true });
+  }
+
+  // Anonymous read-only lookup of the public demo book (no session required).
+  async function getPublicDemo() {
+    let res;
+    try {
+      res = await fetch(`${base()}/rest/v1/rpc/get_public_demo`, {
+        method: 'POST',
+        headers: { apikey: anonKey(), 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: '{}',
+      });
+    } catch {
+      throw new CloudError('Cannot reach the cloud service. Check your connection.', 0);
+    }
+    const data = await readBody(res);
+    if (!res.ok) {
+      const msg = data && typeof data === 'object' ? data.message || data.error || '' : '';
+      throw new CloudError(msg || `Could not load the public demo (${res.status}).`, res.status);
+    }
+    return data || null;
   }
 
   async function createBook(name, user) {
@@ -751,6 +773,7 @@
     getSettings,
     listBooks,
     getBook,
+    getPublicDemo,
     createBook,
     saveBook,
     deleteBook,

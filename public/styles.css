@@ -5897,6 +5897,62 @@ body.is-readonly .empty-state [data-action="add-project"] {
 }
 
 /* ==========================================================================
+   PUBLIC DEMO (sign-in button + public book badge)
+   ========================================================================== */
+
+.auth-demo {
+  padding: 16px 26px 22px;
+  border-top: 1px solid var(--line);
+}
+
+.auth-demo-kicker {
+  display: block;
+  margin-bottom: 9px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+}
+
+.auth-demo-btn {
+  justify-content: space-between;
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  font-size: 10.5px;
+}
+
+.auth-demo-btn > span[aria-hidden="true"] {
+  color: var(--status-strong);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.auth-demo-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+}
+
+.book-role.is-public {
+  border-color: rgba(210, 214, 221, 0.5);
+  background: rgba(210, 214, 221, 0.07);
+  color: var(--ink);
+}
+
+html[data-theme="light"] .book-role.is-public {
+  background: rgba(23, 28, 36, 0.06);
+}
+
+.book-card.is-public-card {
+  border-style: solid;
+}
+
+/* ==========================================================================
    THEME TOGGLE, SEARCH MENU, CELL SELECTION & KEYBOARD EDITING
    ========================================================================== */
 

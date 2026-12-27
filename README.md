@@ -31,6 +31,7 @@ Local hosts with a reachable Node server always use local mode. Add `?cloud=1` t
 - **Books & permissions:** every book has an **owner** (creator) and can be shared with other accounts as **EDITOR** (can edit schedules/columns) or **VIEWER** (read-only). Owners can share by account ID or email — including an **email that has no account yet**: it is stored as a pending invite and becomes active automatically the first time that email signs in. In the share dialog, press **`Enter` or `Space`** in the “Account ID or email” field to add the person and keep the field focused for adding another. Only the owner can share, remove people/invites, or delete the book. Permissions are enforced in the database with Row Level Security, so they hold even if someone bypasses the UI.
 - **Admins:** the first account that signs in becomes the workspace admin. Admins see the **USERS** button in the library: create ID + password accounts, reset passwords, promote/demote admins, delete accounts.
 - **Live updates:** an open book checks for remote changes every few seconds and refreshes itself when idle (and not mid-edit); saves use optimistic version checks, so a simultaneous edit by someone else is reported instead of silently overwritten.
+- **Public demo book:** the three-project **“Solar Rooftop Programme — Example”** book is public (`books.is_public` + `books.is_demo`, owned by `owner@email.com`) and read-only for visitors. Every signed-in account sees it in its library with a **PUBLIC** badge, and the sign-in screen has an **OPEN PUBLIC DEMO** button that opens it without an account through the `get_public_demo()` RPC (exit with the **EXIT** button or **EXIT DEMO** in the book menu). No invites or shares are needed; saves on the demo are refused for non-owners.
 - **Admins panel Edge Function:** creating ID accounts is done by the `admin-users` Supabase Edge Function (uses the service-role key, which never reaches the browser).
 
 ### One-time setup checklist
@@ -53,7 +54,7 @@ Local hosts with a reachable Node server always use local mode. Add `?cloud=1` t
 
 > **Note:** local SQLite books are separate from cloud books. Cloud starts empty — create books there with `+ NEW BOOK` (there is no automatic upload from `data/tracker.db`).
 >
-> **Seeding the example book:** `node scripts/create-cloud-example-book.mjs` creates (or replaces) the three-project **“Solar Rooftop Programme — Example”** book (52 tasks, multi-day events, predecessor links, a few completed tasks) owned by `OWNER_EMAIL` (default `sadmansajid@iut-dhaka.edu`). Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the environment first; it never stores them.
+> **Seeding the example book:** `node scripts/create-cloud-example-book.mjs` creates (or replaces) the three-project **“Solar Rooftop Programme — Example”** book (52 tasks, multi-day events, predecessor links, a few completed tasks) owned by `OWNER_EMAIL` (default `sadmansajid@iut-dhaka.edu`). Add `PUBLIC_DEMO=1` (with the public-demo migration applied) to flag it as the public read-only demo; e.g. `OWNER_EMAIL=owner@email.com PUBLIC_DEMO=1`. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the environment first; it never stores them.
 
 Tech notes for cloud mode:
 
@@ -179,6 +180,7 @@ Simultaneous Project Tracker/
 ├─ supabase/
 │  ├─ migrations/20261227000000_cloud_schema.sql   tables, RLS, RPCs, auth trigger
 │  ├─ migrations/20261227010000_email_invites.sql  pending email invites for book sharing
+│  ├─ migrations/20261227020000_public_demo.sql    public/demo book flag + anonymous get_public_demo()
 │  ├─ functions/admin-users/index.ts               admin Edge Function (issued ID accounts)
 │  └─ config.toml        Supabase CLI project config for the function
 ├─ .github/workflows/deploy-pages.yml   deploys public/ to GitHub Pages on push

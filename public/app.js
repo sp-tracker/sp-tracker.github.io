@@ -75,7 +75,7 @@
 
   function ensureCanEdit() {
     if (!isReadOnly()) return true;
-    showToast('View only — ask the book owner for edit access.');
+    showToast(state.guestDemo ? 'View only — sign in to edit books.' : 'View only — ask the book owner for edit access.');
     return false;
   }
 
@@ -87,6 +87,7 @@
     screen: 'auth',
     authMode: 'login',
     user: null,
+    guestDemo: false,
     books: [],
     activeBook: null,
     saveStatus: 'saved',
@@ -1361,10 +1362,12 @@
     if (passInput) passInput.placeholder = isC ? 'Your password' : 'Minimum 4 characters';
     const hint = $('#auth-hint');
     if (hint) hint.hidden = !isC;
+    const demoBox = $('#auth-demo');
+    if (demoBox) demoBox.hidden = !isC;
     const lede = $('#books-lede');
     if (lede) {
       lede.textContent = isC
-        ? 'Sign in with your institution Google account or an ID issued by the owner. Books you own or that were shared with you appear here; owners decide who can view or edit each book.'
+        ? 'Sign in with your institution Google account or an ID issued by the owner. Books you own, that were shared with you, or that are public appear here; owners decide who can view or edit each book.'
         : 'A book holds parallel projects as tabs. Every signed-in account on this machine can open the same books; edits and removals are stamped with the account ID.';
     }
   }
@@ -1395,6 +1398,7 @@
   }
 
   async function finishSignIn(user, { firstTime = false } = {}) {
+    state.guestDemo = false;
     state.user = user;
     state.authBusy = false;
     switchAuthTab('login');
@@ -1518,8 +1522,12 @@
     const editor = book.updatedBy
       ? ` · BY ${String(book.updatedByUsername || 'unknown').toUpperCase()}${cloudMode ? '' : ` ${book.updatedBy}`}`
       : '';
-    const ownerLine = cloudMode && role !== 'owner' && book.ownerUsername ? ` · OWNER ${String(book.ownerUsername).toUpperCase()}` : '';
-    const roleBadge = cloudMode ? `<span class="book-role is-${escAttr(role)}">${esc(role.toUpperCase())}</span>` : '';
+    const ownerLabel = book.ownerEmail || book.ownerUsername || '';
+    const ownerLine = cloudMode && role !== 'owner' && ownerLabel ? ` · OWNER ${String(ownerLabel).toUpperCase()}` : '';
+    const publicViewer = cloudMode && book.isPublic === true && role !== 'owner';
+    const roleBadge = cloudMode
+      ? `<span class="book-role is-${escAttr(publicViewer ? 'public' : role)}">${esc(publicViewer ? 'PUBLIC' : role.toUpperCase())}</span>`
+      : '';
     const shareBtn = cloudMode && role === 'owner'
       ? `<button type="button" class="book-share" data-action="share-book" data-book-id="${escAttr(book.id)}" aria-label="Share book ${escAttr(book.name)}" title="Manage who can open this book">SHARE</button>`
       : '';
@@ -1557,7 +1565,11 @@
         updatedByUsername: data.updatedByUsername || '',
         role: isCloud() ? data.role || 'viewer' : 'owner',
         version: isCloud() ? data.version || 1 : 0,
+        isPublic: isCloud() && data.isPublic === true,
+        ownerUsername: data.ownerUsername || '',
+        ownerEmail: data.ownerEmail || '',
       };
+      state.guestDemo = false;
       initUiForBook(data.id);
       resetSaveTracking();
       applyReadOnlyUi();
@@ -1581,7 +1593,90 @@
     }
   }
 
+  async function openPublicDemo() {
+    if (!isCloud() || !cloud()?.getPublicDemo || state.authBusy) return;
+    state.authBusy = true;
+    setAuthError('');
+    const demoBtn = $('#auth-demo-btn');
+    const oldHTML = demoBtn ? demoBtn.innerHTML : '';
+    if (demoBtn) {
+      demoBtn.disabled = true;
+      demoBtn.textContent = 'LOADING PUBLIC DEMO…';
+    }
+    try {
+      const data = await cloud().getPublicDemo();
+      if (!data || !data.id || !data.state) {
+        setAuthError('The public demo book is not available yet.');
+        return;
+      }
+      const normalized = normalizeBookState(data.state, null);
+      state.guestDemo = true;
+      state.user = null;
+      state.books = [];
+      state.activeBook = {
+        id: data.id,
+        name: data.name,
+        state: normalized,
+        createdAt: data.created_at || '',
+        updatedAt: data.updated_at || '',
+        updatedByUsername: data.owner?.username || 'owner',
+        role: 'viewer',
+        version: Number(data.version) || 1,
+        isPublic: true,
+        ownerUsername: data.owner?.username || '',
+        ownerEmail: data.owner?.email || '',
+      };
+      initUiForBook(data.id);
+      resetSaveTracking();
+      applyReadOnlyUi();
+      closePopover({ runCancel: false });
+      closeModal();
+      closeMobileSheets();
+      hideTooltip();
+      switchAuthTab('login');
+      resetAuthForm();
+      showScreen('app');
+      applySplit(state.ui.splitFrac);
+      renderTabs();
+      renderEditor({ resetScroll: true });
+      renderGantt({ preserveScroll: false });
+      updateSaveChip();
+    } catch (err) {
+      setAuthError(err.message || 'Could not open the public demo.');
+    } finally {
+      state.authBusy = false;
+      const btn = $('#auth-demo-btn');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = oldHTML;
+      }
+    }
+  }
+
+  function exitGuestDemo() {
+    if (!state.guestDemo) return;
+    state.guestDemo = false;
+    closePopover({ runCancel: false });
+    closeModal();
+    closeMobileSheets();
+    hideTooltip();
+    state.activeBook = null;
+    state.user = null;
+    state.books = [];
+    resetSaveTracking();
+    applyReadOnlyUi();
+    applyBackendUi();
+    switchAuthTab('login');
+    resetAuthForm();
+    showScreen('auth');
+    setAuthError('');
+  }
+
   async function goBooks() {
+    if (state.guestDemo) {
+      exitGuestDemo();
+      return;
+    }
     if (!state.activeBook) {
       showScreen('books');
       return;
@@ -2738,12 +2833,32 @@
     }).join('');
     const logCount = (book.state.removalLog || []).length;
     const role = bookRole();
-    const roleChip = isCloud() ? `<span class="tm-role is-${escAttr(role)}">${esc(role.toUpperCase())}</span>` : '';
+    const guest = !!state.guestDemo;
+    const roleText = isCloud() ? (book.isPublic && role !== 'owner' ? 'PUBLIC · VIEWER' : role.toUpperCase()) : '';
+    const roleChip = isCloud() ? `<span class="tm-role is-${escAttr(role)}">${esc(roleText)}</span>` : '';
     const shareItem = isCloud() && role === 'owner'
       ? `<button type="button" class="tab-menu-item" data-action="share-book" data-book-id="${escAttr(book.id)}" role="menuitem"><span>SHARE BOOK</span><span aria-hidden="true">↗</span></button>`
       : '';
+    const userName = guest ? 'PUBLIC DEMO' : state.user.username;
+    const userInitial = guest ? 'D' : (state.user.username || '?').slice(0, 1).toUpperCase();
+    const userSub = guest
+      ? 'READ-ONLY PREVIEW · NO ACCOUNT'
+      : isCloud()
+        ? `ID ${esc(fmtUserRef(state.user.id))}${state.user.email ? ` · ${esc(state.user.email)}` : ''}`
+        : `ID ${esc(state.user.id)}`;
+    const menuItems = guest
+      ? `${currentSaveChip()}
+          <button type="button" class="tab-menu-item" data-action="exit-demo" role="menuitem"><span>EXIT DEMO</span><span aria-hidden="true">↩</span></button>`
+      : `${currentSaveChip()}
+          ${shareItem}
+          <button type="button" class="tab-menu-item" data-action="open-removal-log" role="menuitem"><span>REMOVAL LOG</span><span class="util-count">${logCount}</span></button>
+          <button type="button" class="tab-menu-item" data-action="go-books" role="menuitem"><span>BACK TO BOOKS</span><span aria-hidden="true">←</span></button>
+          <button type="button" class="tab-menu-item" data-action="logout" role="menuitem"><span>LOG OUT</span><span aria-hidden="true">↪</span></button>`;
+    const brandTip = guest
+      ? `EXIT DEMO&#10;Return to the sign-in screen.`
+      : `BACK TO BOOKS&#10;Current book: ${escAttr(book.name)}&#10;Pending edits are saved first.`;
 
-    bar.innerHTML = `<button type="button" class="brand-btn" data-action="go-books" data-tip="BACK TO BOOKS&#10;Current book: ${escAttr(book.name)}&#10;Pending edits are saved first."><span class="brand-arrow" aria-hidden="true">←</span><span class="brand-text">BOOKS</span></button>
+    bar.innerHTML = `<button type="button" class="brand-btn" data-action="go-books" data-tip="${brandTip}"><span class="brand-arrow" aria-hidden="true">←</span><span class="brand-text">${guest ? 'EXIT' : 'BOOKS'}</span></button>
       <div class="tab-strip" id="tab-strip" role="tablist" aria-label="Projects in ${escAttr(book.name)}">
         ${tabs}
         <button type="button" class="tab-add" data-action="add-project" data-tip="NEW PROJECT TAB&#10;Adds a project to this book. Double-click its name to rename." aria-label="New project tab">${plusIconSvg()}</button>
@@ -2755,14 +2870,10 @@
         <div class="tab-menu" id="tab-menu" role="menu">
           <div class="tab-menu-head"><span class="tab-menu-book">${esc(book.name)}</span><span class="tab-menu-kicker">BOOK MENU</span></div>
           <div class="tab-menu-account">
-            <span class="tm-avatar" aria-hidden="true">${esc((state.user.username || '?').slice(0, 1).toUpperCase())}</span>
-            <span class="tm-user-wrap"><span class="tm-user">${esc(state.user.username)}${roleChip}</span><span class="tm-id">${isCloud() ? `ID ${esc(fmtUserRef(state.user.id))}${state.user.email ? ` · ${esc(state.user.email)}` : ''}` : `ID ${esc(state.user.id)}`}</span></span>
+            <span class="tm-avatar" aria-hidden="true">${esc(userInitial)}</span>
+            <span class="tm-user-wrap"><span class="tm-user">${esc(userName)}${roleChip}</span><span class="tm-id">${userSub}</span></span>
           </div>
-          ${currentSaveChip()}
-          ${shareItem}
-          <button type="button" class="tab-menu-item" data-action="open-removal-log" role="menuitem"><span>REMOVAL LOG</span><span class="util-count">${logCount}</span></button>
-          <button type="button" class="tab-menu-item" data-action="go-books" role="menuitem"><span>BACK TO BOOKS</span><span aria-hidden="true">←</span></button>
-          <button type="button" class="tab-menu-item" data-action="logout" role="menuitem"><span>LOG OUT</span><span aria-hidden="true">↪</span></button>
+          ${menuItems}
         </div>
       </div>`;
     updateSaveChip();
@@ -5411,7 +5522,7 @@
      ====================================================================== */
 
   function openSearchMenu() {
-    if (!state.user) return;
+    if (!state.user && !state.guestDemo) return;
     let scope = '';
     if (state.screen === 'app' && state.activeBook) scope = 'editor';
     else if (state.screen === 'books') scope = 'books';
@@ -5661,6 +5772,12 @@
     switch (action) {
       case 'auth-google':
         handleGoogleSignIn();
+        break;
+      case 'open-demo':
+        openPublicDemo();
+        break;
+      case 'exit-demo':
+        exitGuestDemo();
         break;
       case 'toggle-theme':
         toggleTheme();
@@ -6226,7 +6343,7 @@
 
       // ---- Global search shortcut: Ctrl+K (Cmd+K on macOS) ----
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        if (state.user && (state.screen === 'books' || state.screen === 'app')) {
+        if ((state.user || state.guestDemo) && (state.screen === 'books' || state.screen === 'app')) {
           e.preventDefault();
           const modalRoot = $('#modal-root');
           if (modalKind === 'search' && modalRoot && !modalRoot.hidden) {
