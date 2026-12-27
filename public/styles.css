@@ -5901,13 +5901,13 @@ body.is-readonly .empty-state [data-action="add-project"] {
    ========================================================================== */
 
 .auth-demo {
-  padding: 16px 26px 22px;
+  padding: 12px 26px 15px;
   border-top: 1px solid var(--line);
 }
 
 .auth-demo-kicker {
   display: block;
-  margin-bottom: 9px;
+  margin-bottom: 7px;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 10px;
@@ -5918,7 +5918,7 @@ body.is-readonly .empty-state [data-action="add-project"] {
 .auth-demo-btn {
   justify-content: space-between;
   width: 100%;
-  height: 44px;
+  height: 42px;
   padding: 0 14px;
   font-size: 10.5px;
 }
@@ -5927,15 +5927,6 @@ body.is-readonly .empty-state [data-action="add-project"] {
   color: var(--status-strong);
   font-size: 14px;
   line-height: 1;
-}
-
-.auth-demo-note {
-  margin: 10px 0 0;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.55;
-  letter-spacing: 0.02em;
 }
 
 .book-role.is-public {
@@ -5950,6 +5941,81 @@ html[data-theme="light"] .book-role.is-public {
 
 .book-card.is-public-card {
   border-style: solid;
+}
+
+/* Compact sign-in column (keeps the sign-in + demo controls and poster inside one viewport) */
+.auth-panel {
+  padding: clamp(10px, 2.2vh, 26px) clamp(20px, 4vw, 56px);
+}
+
+#auth-form {
+  padding: 16px 26px 14px;
+}
+
+.auth-heading h2 {
+  margin: 10px 0 13px;
+  font-size: clamp(28px, 2.7vw, 33px);
+}
+
+.auth-cloud {
+  margin-bottom: 13px;
+}
+
+.auth-google {
+  height: 43px;
+}
+
+.auth-or {
+  margin-top: 11px;
+}
+
+.auth-fields {
+  gap: 11px;
+}
+
+.field-label {
+  margin-bottom: 5px;
+}
+
+.field input {
+  height: 40px;
+}
+
+.auth-submit {
+  height: 43px;
+  margin-top: 13px;
+}
+
+.auth-legal {
+  margin-top: 10px;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.auth-about {
+  margin: 0 0 5px;
+}
+
+.auth-legal-links {
+  font-size: 9.5px;
+}
+
+@media (min-width: 861px) {
+  .screen-auth {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .auth-poster {
+    min-height: 0;
+  }
+
+  .auth-panel {
+    justify-content: center;
+    min-height: 0;
+    overflow-y: auto;
+  }
 }
 
 /* ==========================================================================

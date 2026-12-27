@@ -49,6 +49,7 @@
     saving: 'SAVING…',
     error: 'SAVE FAILED · RETRY',
     readonly: 'VIEW ONLY',
+    local: 'SAVED LOCALLY',
   };
 
   const SAVE_TITLES = {
@@ -57,6 +58,7 @@
     saving: 'Saving changes to the book.',
     error: 'Save failed. Click to retry.',
     readonly: 'You have view-only access to this book. Ask the owner for edit access.',
+    local: 'Demo changes are stored in this browser only — the public demo is unchanged for everyone else.',
   };
 
   // 'local' = Node server + SQLite on this machine. 'supabase' = static GitHub Pages
@@ -65,8 +67,31 @@
   const isCloud = () => BACKEND === 'supabase';
   const cloud = () => window.SPTCloud || null;
   const bookRole = () => (isCloud() ? state.activeBook?.role || 'viewer' : 'owner');
-  const isReadOnly = () => isCloud() && !!state.activeBook && bookRole() === 'viewer';
+  const isLocalDemo = () => isCloud() && !!state.activeBook && state.activeBook.localDemo === true;
+  const isReadOnly = () => isCloud() && !!state.activeBook && bookRole() === 'viewer' && !state.activeBook.localDemo;
   const isBookOwner = () => !isCloud() || bookRole() === 'owner';
+
+  // Public demo edits live in this browser only (never sent to the server).
+  const demoDraftKey = (bookId) => `spt.demoDraft.${bookId}`;
+  function readDemoDraft(bookId) {
+    try {
+      const raw = localStorage.getItem(demoDraftKey(bookId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.state && Array.isArray(parsed.state.projects)) return parsed;
+    } catch {
+      /* ignore unreadable drafts */
+    }
+    return null;
+  }
+  function writeDemoDraft(bookId, state) {
+    try {
+      localStorage.setItem(demoDraftKey(bookId), JSON.stringify({ savedAt: nowIso(), state }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function fmtUserRef(id) {
     const s = String(id || 'unknown');
@@ -1138,7 +1163,7 @@
     dataVersion = 0;
     savedVersion = 0;
     saveErrorFatal = false;
-    state.saveStatus = isReadOnly() ? 'readonly' : 'saved';
+    state.saveStatus = isLocalDemo() ? 'local' : isReadOnly() ? 'readonly' : 'saved';
   }
 
   function markDirty() {
@@ -1161,6 +1186,32 @@
     }
     const book = state.activeBook;
     if (!book) return;
+    if (isLocalDemo()) {
+      // Public demo: persist edits to this browser only (localStorage), never to Supabase.
+      const versionAtStart = dataVersion;
+      const payloadState = { version: 1, projects: book.state.projects, removalLog: book.state.removalLog };
+      state.saveStatus = 'saving';
+      updateSaveChip();
+      if (!writeDemoDraft(book.id, payloadState)) {
+        state.saveStatus = 'error';
+        updateSaveChip();
+        showToast('Could not store the demo changes in this browser.');
+        return;
+      }
+      savedVersion = versionAtStart;
+      if (dataVersion > savedVersion) {
+        state.saveStatus = 'dirty';
+        updateSaveChip();
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          flushSave();
+        }, 60);
+      } else {
+        state.saveStatus = 'local';
+        updateSaveChip();
+      }
+      return;
+    }
     if (saveInFlight) {
       if (keepalive) saveKeepalive();
       return saveInFlight;
@@ -1273,6 +1324,10 @@
       projects: book.state.projects,
       removalLog: book.state.removalLog,
     };
+    if (isLocalDemo()) {
+      writeDemoDraft(book.id, payloadState);
+      return;
+    }
     if (isCloud()) {
       cloud()
         .saveBook(book.id, payloadState, book.version || 1, { keepalive: true })
@@ -1335,12 +1390,15 @@
   function applyReadOnlyUi() {
     const ro = isReadOnly();
     document.body.classList.toggle('is-readonly', ro);
+    document.body.classList.toggle('is-local-demo', isLocalDemo());
     if (ro && state.activeBook) {
       state.saveStatus = 'readonly';
       if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
       }
+    } else if (isLocalDemo() && state.activeBook) {
+      state.saveStatus = 'local';
     } else if (!ro && state.saveStatus === 'readonly') {
       state.saveStatus = dataVersion > savedVersion ? 'dirty' : 'saved';
     }
@@ -1360,8 +1418,6 @@
     if (userInput) userInput.placeholder = isC ? 'Your issued ID' : 'e.g. sajid';
     const passInput = $('#auth-password');
     if (passInput) passInput.placeholder = isC ? 'Your password' : 'Minimum 4 characters';
-    const hint = $('#auth-hint');
-    if (hint) hint.hidden = !isC;
     const demoBox = $('#auth-demo');
     if (demoBox) demoBox.hidden = !isC;
     const lede = $('#books-lede');
@@ -1555,7 +1611,11 @@
     if (card) card.classList.add('is-loading');
     try {
       const data = isCloud() ? await cloud().getBook(bookId, state.user) : await api(`/api/books/${encodeURIComponent(bookId)}`);
-      const normalized = normalizeBookState(data.state, state.user);
+      // Public books opened by a non-owner are an editable, browser-local demo sandbox:
+      // use any saved local draft instead of the server copy and never save back.
+      const localDemo = isCloud() && data.isPublic === true && (data.role || 'viewer') === 'viewer';
+      const draft = localDemo ? readDemoDraft(data.id) : null;
+      const normalized = normalizeBookState(draft ? draft.state : data.state, state.user);
       state.activeBook = {
         id: data.id,
         name: data.name,
@@ -1566,6 +1626,7 @@
         role: isCloud() ? data.role || 'viewer' : 'owner',
         version: isCloud() ? data.version || 1 : 0,
         isPublic: isCloud() && data.isPublic === true,
+        localDemo,
         ownerUsername: data.ownerUsername || '',
         ownerEmail: data.ownerEmail || '',
       };
@@ -1583,6 +1644,7 @@
       renderEditor({ resetScroll: true });
       renderGantt({ preserveScroll: false });
       updateSaveChip();
+      if (draft) showToast('Your locally saved demo changes were restored.');
     } catch (err) {
       if (card) card.classList.remove('is-loading');
       if (err.status === 401) {
@@ -1609,9 +1671,11 @@
         setAuthError('The public demo book is not available yet.');
         return;
       }
-      const normalized = normalizeBookState(data.state, null);
+      const guestActor = { id: 'local-guest', username: 'guest', email: '', role: 'member', guest: true };
+      const draft = readDemoDraft(data.id);
+      const normalized = normalizeBookState(draft ? draft.state : data.state, guestActor);
       state.guestDemo = true;
-      state.user = null;
+      state.user = guestActor;
       state.books = [];
       state.activeBook = {
         id: data.id,
@@ -1623,6 +1687,7 @@
         role: 'viewer',
         version: Number(data.version) || 1,
         isPublic: true,
+        localDemo: true,
         ownerUsername: data.owner?.username || '',
         ownerEmail: data.owner?.email || '',
       };
@@ -1641,6 +1706,7 @@
       renderEditor({ resetScroll: true });
       renderGantt({ preserveScroll: false });
       updateSaveChip();
+      if (draft) showToast('Your locally saved demo changes were restored.');
     } catch (err) {
       setAuthError(err.message || 'Could not open the public demo.');
     } finally {
@@ -2834,7 +2900,7 @@
     const logCount = (book.state.removalLog || []).length;
     const role = bookRole();
     const guest = !!state.guestDemo;
-    const roleText = isCloud() ? (book.isPublic && role !== 'owner' ? 'PUBLIC · VIEWER' : role.toUpperCase()) : '';
+    const roleText = isCloud() ? (book.isPublic && role !== 'owner' ? 'PUBLIC · LOCAL EDIT' : role.toUpperCase()) : '';
     const roleChip = isCloud() ? `<span class="tm-role is-${escAttr(role)}">${esc(roleText)}</span>` : '';
     const shareItem = isCloud() && role === 'owner'
       ? `<button type="button" class="tab-menu-item" data-action="share-book" data-book-id="${escAttr(book.id)}" role="menuitem"><span>SHARE BOOK</span><span aria-hidden="true">↗</span></button>`
@@ -2842,7 +2908,7 @@
     const userName = guest ? 'PUBLIC DEMO' : state.user.username;
     const userInitial = guest ? 'D' : (state.user.username || '?').slice(0, 1).toUpperCase();
     const userSub = guest
-      ? 'READ-ONLY PREVIEW · NO ACCOUNT'
+      ? 'LOCAL DEMO · SAVED IN THIS BROWSER'
       : isCloud()
         ? `ID ${esc(fmtUserRef(state.user.id))}${state.user.email ? ` · ${esc(state.user.email)}` : ''}`
         : `ID ${esc(state.user.id)}`;
@@ -4990,7 +5056,7 @@
   }
 
   async function cloudPollTick() {
-    if (!isCloud() || cloudPollBusy || document.hidden || !state.user) return;
+    if (!isCloud() || cloudPollBusy || document.hidden || !state.user || state.guestDemo) return;
     cloudPollBusy = true;
     try {
       if (state.screen === 'app' && state.activeBook) await pollActiveBook();
@@ -5015,7 +5081,7 @@
 
   async function pollActiveBook() {
     const book = state.activeBook;
-    if (!book) return;
+    if (!book || isLocalDemo()) return;
     if (saveInFlight || saveTimer || dataVersion !== savedVersion) return;
     if (state.saveStatus !== 'saved' && state.saveStatus !== 'readonly') return;
     if (state.ui.renaming || popover || !$('#modal-root').hidden) return;
