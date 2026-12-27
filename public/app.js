@@ -5006,6 +5006,10 @@
     if (!shareState) return;
     const s = shareState;
     const dis = s.busy ? 'disabled' : '';
+    // Keep a half-typed email/ID and keyboard focus across list re-renders (e.g. when members finish loading).
+    const prevInput = $('#share-add-id');
+    const draft = prevInput ? prevInput.value : '';
+    const keepFocus = !!prevInput && document.activeElement === prevInput;
     const ownerMeta = [s.ownerDisplayName && s.ownerDisplayName !== s.ownerUsername ? s.ownerDisplayName : '', s.ownerEmail].filter(Boolean).join(' · ') || 'Book owner';
     const ownerRow = `<div class="share-row is-owner">
       <div class="share-who"><span class="share-avatar" aria-hidden="true">${esc((s.ownerUsername || '?').slice(0, 1).toUpperCase())}</span><span class="share-id"><b>${esc(s.ownerUsername)}</b><small>${esc(ownerMeta)}</small></span></div>
@@ -5058,7 +5062,7 @@
             <div class="share-list">${ownerRow}${listHTML}</div>
             <form id="share-add-form" class="share-add" novalidate>
               <div class="share-add-row">
-                <input id="share-add-id" name="identifier" type="text" placeholder="Account ID or email" maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Account ID or email" data-autofocus ${dis}>
+                <input id="share-add-id" name="identifier" type="text" placeholder="Account ID or email" maxlength="120" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Account ID or email" value="${escAttr(draft)}" data-autofocus ${dis}>
                 <select id="share-add-role" name="role" aria-label="Role for the new collaborator" ${dis}>
                   <option value="editor">EDITOR</option>
                   <option value="viewer">VIEWER</option>
@@ -5075,6 +5079,22 @@
       </div>`,
       'share'
     );
+    if (prevInput) {
+      requestAnimationFrame(() => {
+        const inp = $('#share-add-id');
+        if (!inp) return;
+        const active = document.activeElement;
+        if (keepFocus || active === document.body || !active) {
+          inp.focus();
+          const len = inp.value.length;
+          try {
+            inp.setSelectionRange(len, len);
+          } catch {
+            /* ignore */
+          }
+        }
+      });
+    }
   }
 
   async function handleShareAddSubmit() {
@@ -5109,6 +5129,8 @@
       if (!shareState || shareState.bookId !== id) return;
       shareState.members = members;
       shareState.busy = false;
+      const oldInput = $('#share-add-id');
+      if (oldInput) oldInput.value = ''; // clear the accepted address in the draft we carry across re-render
       renderShareModal();
       const nextInput = $('#share-add-id');
       if (nextInput) nextInput.focus();
