@@ -415,14 +415,60 @@
     if (!row.cells || typeof row.cells !== 'object') row.cells = {};
     let cell = row.cells[colId];
     if (!cell || typeof cell !== 'object') {
-      cell = { value: '', endDate: '', predecessors: [], history: [] };
+      cell = { value: '', endDate: '', done: false, doneAt: '', doneBy: '', doneByUsername: '', predecessors: [], history: [] };
       row.cells[colId] = cell;
     }
     if (!Array.isArray(cell.predecessors)) cell.predecessors = [];
     if (!Array.isArray(cell.history)) cell.history = [];
     if (typeof cell.value !== 'string') cell.value = '';
     if (typeof cell.endDate !== 'string') cell.endDate = '';
+    cell.done = cell.done === true;
+    if (cell.done) {
+      if (typeof cell.doneAt !== 'string') cell.doneAt = '';
+      if (typeof cell.doneBy !== 'string') cell.doneBy = '';
+      if (typeof cell.doneByUsername !== 'string') cell.doneByUsername = '';
+    } else {
+      cell.doneAt = '';
+      cell.doneBy = '';
+      cell.doneByUsername = '';
+    }
     return cell;
+  }
+
+  function doneCheckSvg() {
+    return '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4 4.8 9.2 10 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"/></svg>';
+  }
+
+  function doneFlagHTML() {
+    return `<span class="done-flag" aria-hidden="true">${doneCheckSvg()}</span>`;
+  }
+
+  // Keeps the editor cell's done styling/marker in sync without re-rendering the grid.
+  function syncWorkCellDoneDom(cellEl, cell) {
+    if (!cellEl) return;
+    const done = cell?.done === true && !!(cell?.value || '').trim();
+    cellEl.classList.toggle('is-done', done);
+    const flag = cellEl.querySelector('.done-flag');
+    if (done && !flag) cellEl.insertAdjacentHTML('afterbegin', doneFlagHTML());
+    else if (!done && flag) flag.remove();
+  }
+
+  function countProjectDone(project) {
+    let n = 0;
+    for (const r of project?.rows || []) {
+      for (const c of Object.values(r.cells || {})) {
+        if (c && c.done === true && typeof c.value === 'string' && c.value.trim()) n += 1;
+      }
+    }
+    return n;
+  }
+
+  function editorNoteText(project) {
+    if (!project) return 'NO PROJECT';
+    const rows = project.rows?.length || 0;
+    const works = countProjectWorks(project);
+    const done = countProjectDone(project);
+    return `${rows} ROW${rows === 1 ? '' : 'S'} · ${works} TASK${works === 1 ? '' : 'S'}${done ? ` · ${done} DONE` : ''}`;
   }
 
   function cellValue(row, colId) {
@@ -686,9 +732,14 @@
           const rawValue = typeof c.value === 'string' ? c.value : '';
           const rawEnd = row.date && isValidDate(c.endDate) ? c.endDate : '';
           const endDate = rawEnd && rawEnd > row.date && diffDays(row.date, rawEnd) + 1 <= MAX_EVENT_DAYS ? rawEnd : '';
+          const done = c.done === true && !!rawValue.trim();
           row.cells[colId] = {
             value: rawValue,
             endDate,
+            done,
+            doneAt: done && typeof c.doneAt === 'string' ? c.doneAt : '',
+            doneBy: done && typeof c.doneBy === 'string' ? c.doneBy : '',
+            doneByUsername: done && typeof c.doneByUsername === 'string' ? c.doneByUsername : '',
             createdAt: c.createdAt || '',
             createdBy: c.createdBy || '',
             createdByUsername: c.createdByUsername || '',
@@ -2062,6 +2113,8 @@
     if (action === 'created') return { label: 'CREATED', sign: '+' };
     if (action === 'renamed') return { label: 'RENAMED', sign: '~' };
     if (action === 'cleared') return { label: 'CLEARED', sign: '−' };
+    if (action === 'done') return { label: 'MARKED DONE', sign: '✓' };
+    if (action === 'reopened') return { label: 'REOPENED', sign: '↺' };
     if (action === 'ends') return { label: 'END DATE', sign: '▸' };
     if (action === 'rescheduled') return { label: 'RESCHEDULED', sign: '↦' };
     if (action === 'predecessor-added') return { label: 'PREDECESSOR ADDED', sign: '+' };
@@ -2094,6 +2147,24 @@
     const isLong = hist.length > 3;
     const dateText = isValidDate(row.date) ? fmtDateShort(row.date) : 'No date';
     const ro = isReadOnly();
+    const isDone = cell?.done === true && !!value;
+    const doneWhen = isDone && cell?.doneAt ? fmtDateTime(cell.doneAt) : '';
+    const doneBy = isDone && cell?.doneByUsername ? cell.doneByUsername : '';
+    let doneMeta;
+    if (isDone) doneMeta = `Completed${doneWhen ? ` ${doneWhen}` : ''}${doneBy ? ` by ${doneBy}` : ''}.${ro ? '' : ' Untick to reopen.'}`;
+    else if (!value) doneMeta = 'Add a task name first.';
+    else if (ro) doneMeta = 'This event is not marked done.';
+    else doneMeta = 'Tick to mark this event complete.';
+    const doneBlock = `<div class="pred-done-section">
+        <label class="pred-done ${isDone ? 'is-checked' : ''} ${!value || ro ? 'is-disabled' : ''}">
+          <input type="checkbox" class="pred-done-check" data-done-check data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${isDone ? 'checked' : ''} ${!value || ro ? 'disabled' : ''} aria-label="Mark task as done">
+          <span class="pred-done-box" aria-hidden="true">${doneCheckSvg()}</span>
+          <span class="pred-done-copy">
+            <span class="pred-done-label">MARK AS DONE</span>
+            <span class="pred-done-meta">${esc(doneMeta)}</span>
+          </span>
+        </label>
+      </div>`;
 
     const predItems = preds.map((pr) => {
       const label = workLabelForKey(p, pr.key);
@@ -2166,8 +2237,9 @@
     } else {
       const items = hist.map((h) => {
         const meta = eventHistoryMeta(h.action);
-        const removed = h.action === 'cleared' || h.action === 'predecessor-removed';
-        return `<div class="history-item ${removed ? 'is-removed' : 'is-added'}">
+        const removed = h.action === 'cleared' || h.action === 'predecessor-removed' || h.action === 'reopened';
+        const doneEntry = h.action === 'done';
+        return `<div class="history-item ${removed ? 'is-removed' : 'is-added'} ${doneEntry ? 'is-done' : ''}">
           <div class="history-action"><span class="h-sign">${meta.sign}</span><span>${meta.label}</span></div>
           <div class="history-label">${esc(eventHistoryDetail(p, h))}</div>
           <div class="history-meta">${esc(fmtDateTime(h.at))}<br>BY ${esc(h.byUsername || 'unknown')} · ID ${esc(fmtUserRef(h.by || 'unknown'))}</div>
@@ -2184,6 +2256,7 @@
         <div class="pred-context-title">${value ? `“${esc(truncate(value, 64))}”` : 'Unnamed task'}</div>
         <div class="pred-context-meta">PROJECT / ${esc(p.name)} · ${esc(col.name)} · ROW ${rowIndex + 1} · ${esc(dateText)}</div>
       </div>
+      ${doneBlock}
       <div class="pred-section">
         <div class="pred-section-head"><span>PREDECESSORS</span><span class="pred-count">${preds.length}</span></div>
         ${preds.length ? `<div class="pred-list">${predItems}</div>` : `<div class="pred-empty">${ro ? 'No predecessors linked.' : 'No predecessors linked. Add one or several events that must happen before this event.'}</div>`}
@@ -2193,6 +2266,44 @@
         <div class="pred-section-head"><span>EVENT HISTORY</span><span class="pred-count">${hist.length}</span></div>
         ${historyHTML}
       </div>`;
+  }
+
+  function setCellDone(rowId, colId, done) {
+    if (!ensureCanEdit()) return;
+    const p = activeProject();
+    if (!p) return;
+    const row = getRow(p, rowId);
+    const col = getColumn(p, colId);
+    const cell = row?.cells?.[colId];
+    if (!row || !col || !cell || !(cell.value || '').trim()) {
+      showToast('Add a task name first.');
+      if (popover && popover.type === 'predecessor') rerenderPopoverPreservingScroll();
+      return;
+    }
+    const next = done === true;
+    if ((cell.done === true) === next) return;
+    const at = nowIso();
+    const user = state.user;
+    if (next) {
+      cell.done = true;
+      cell.doneAt = at;
+      cell.doneBy = user?.id || '';
+      cell.doneByUsername = user?.username || '';
+      pushHistory(cell, 'done', `Event “${truncate(cell.value.trim(), 48)}” marked as done.`, user, at);
+    } else {
+      cell.done = false;
+      cell.doneAt = '';
+      cell.doneBy = '';
+      cell.doneByUsername = '';
+      pushHistory(cell, 'reopened', `Event “${truncate(cell.value.trim(), 48)}” reopened — no longer done.`, user, at);
+    }
+    touchAudit(cell, user, at);
+    updateWorkCellAuditDom(rowId, colId, cell);
+    refreshEditorNote();
+    queueGanttChartRender();
+    markDirty();
+    if (popover && popover.type === 'predecessor') rerenderPopoverPreservingScroll();
+    showToast(next ? 'Marked as done.' : 'Reopened.');
   }
 
   function togglePredecessorPanel(rowId, colId, anchorEl) {
@@ -2224,6 +2335,7 @@
       if (document.activeElement !== input) input.value = cell?.value || '';
     }
     cellEl.classList.toggle('has-value', !!value);
+    syncWorkCellDoneDom(cellEl, cell);
     if (cell && (cell.updatedAt || cell.createdAt)) {
       const project = activeProject();
       cellEl.dataset.tip = taskCellTip(project, rowId, colId, cell);
@@ -2609,6 +2721,11 @@
 
   function taskCellTip(project, rowId, colId, cell) {
     let tip = auditTip('TASK CELL', cell);
+    if (cell?.done === true) {
+      const when = cell.doneAt ? ` · ${fmtDateTime(cell.doneAt)}` : '';
+      const who = cell.doneByUsername ? ` · by ${cell.doneByUsername}` : '';
+      tip += `\n\nSTATUS\n✓ DONE${when}${who}`;
+    }
     const preds = cell?.predecessors || [];
     if (project && rowId && colId) {
       tip += `\n\nPREDECESSORS\n${preds.length ? preds.map((pr) => `• ${pr.anchor === 'end' ? 'END' : 'START'} · ${workLabelForKey(project, pr.key)}`).join('\n') : '• none'}`;
@@ -2742,8 +2859,10 @@
         const hex = col.color || COLUMN_ORDER[0];
         const hasTip = cell && (cell.updatedAt || cell.createdAt);
         const isLocated = located && located.projectId === project.id && located.rowId === row.id && located.colId === col.id;
-        const label = `${col.name}, row ${ri + 1}: ${trimmed || 'empty'}`;
-        html += `<div class="e-cell work-cell ${trimmed ? 'has-value' : ''} ${list.length ? 'has-conflict' : ''} ${isLocated ? 'is-located' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${hasTip ? `data-tip="${escAttr(taskCellTip(project, row.id, col.id, cell))}"` : ''} style="--cell-bg:${rgba(hex, trimmed ? 0.105 : 0.035)}">
+        const isDone = cell?.done === true && !!trimmed;
+        const label = `${col.name}, row ${ri + 1}: ${trimmed || 'empty'}${isDone ? ' — done' : ''}`;
+        html += `<div class="e-cell work-cell ${trimmed ? 'has-value' : ''} ${isDone ? 'is-done' : ''} ${list.length ? 'has-conflict' : ''} ${isLocated ? 'is-located' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${hasTip ? `data-tip="${escAttr(taskCellTip(project, row.id, col.id, cell))}"` : ''} style="--cell-bg:${rgba(hex, trimmed ? 0.105 : 0.035)}">
+          ${isDone ? doneFlagHTML() : ''}
           <input class="work-input" type="text" data-work-input data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" value="${escAttr(value)}" maxlength="80" autocomplete="off" spellcheck="true" placeholder="" aria-label="${escAttr(label)}"${ro ? ' readonly aria-readonly="true"' : ''}>
           <div class="cell-tools">${conflictBtnHTML(list, row.date)}${menuBtnHTML(row.id, col.id, `${col.name} · ${trimmed ? `“${truncate(trimmed, 34)}”` : 'empty'}`)}</div>
         </div>`;
@@ -2774,6 +2893,7 @@
       const list = conflicts.get(`${p.id}:${rowId}:${colId}`) || [];
       cellEl.classList.toggle('has-value', !!value);
       cellEl.classList.toggle('has-conflict', list.length > 0);
+      syncWorkCellDoneDom(cellEl, cell);
       const tools = cellEl.querySelector('.cell-tools');
       if (tools) {
         tools.innerHTML = conflictBtnHTML(list, row.date) + menuBtnHTML(rowId, colId, `${col.name} · ${value ? `“${truncate(value, 34)}”` : 'empty'}`);
@@ -2831,6 +2951,10 @@
     if (wasNamed && !isNamed) {
       cleanupCellLinks(p, row, col, cell, user, at);
       cell.endDate = '';
+      cell.done = false;
+      cell.doneAt = '';
+      cell.doneBy = '';
+      cell.doneByUsername = '';
     }
     if (!wasNamed && isNamed) {
       ensureCreated(cell, user, at);
@@ -2903,8 +3027,7 @@
 
   function refreshEditorNote() {
     const p = activeProject();
-    const works = p ? countProjectWorks(p) : 0;
-    const note = p ? `${p.rows.length} ROW${p.rows.length === 1 ? '' : 'S'} · ${works} TASK${works === 1 ? '' : 'S'}` : 'NO PROJECT';
+    const note = editorNoteText(p);
     $$('[data-editor-note]').forEach((el) => {
       el.textContent = note;
     });
@@ -2955,8 +3078,7 @@
 
   function renderEditorControls() {
     const p = activeProject();
-    const works = p ? countProjectWorks(p) : 0;
-    const note = p ? `${p.rows.length} ROW${p.rows.length === 1 ? '' : 'S'} · ${works} TASK${works === 1 ? '' : 'S'}` : 'NO PROJECT';
+    const note = editorNoteText(p);
     const rangeHTML = projectRangeInnerHTML(p);
     const controls = editorZoomControlsHTML();
 
@@ -3315,6 +3437,9 @@
             date: start,
             endDate,
             spanDays,
+            done: cell?.done === true,
+            doneAt: cell?.done === true ? cell.doneAt || '' : '',
+            doneByUsername: cell?.done === true ? cell.doneByUsername || '' : '',
             fullKey: `${p.id}:${row.id}:${col.id}`,
             conflictList: conflicts.get(`${p.id}:${row.id}:${col.id}`) || [],
             predCount: preds.length,
@@ -3440,6 +3565,11 @@
       ? `${fmtDateShort(w.date)} → ${fmtDateShort(w.endDate)} · ${w.spanDays} days`
       : `${fmtDateShort(w.date)} · ${weekdayShort(w.date)}`;
     let tip = `EVENT · ${w.project.name} / ${w.colName}\n“${truncate(w.value, 60)}”\n${dateLine}`;
+    if (w.done) {
+      const when = w.doneAt ? ` · ${fmtDateTime(w.doneAt)}` : '';
+      const who = w.doneByUsername ? ` · by ${w.doneByUsername}` : '';
+      tip += `\nSTATUS · ✓ DONE${when}${who}`;
+    }
     tip += `\n\nPREDECESSORS\n${ganttRelatedList(w.predNames)}`;
     tip += `\n\nSUCCESSORS\n${ganttRelatedList(w.succNames)}`;
     if (w.conflictList.length) {
@@ -3518,16 +3648,18 @@
       const top = metric.top + (rowH - barH) / 2;
       const name = single ? `${w.colName} · ${w.value}` : `${w.project.name} · ${w.colName} · ${w.value}`;
       const rowTip = ganttBarTip(w, model);
-      axisHTML += `<div class="g-axis-row" style="height:${rowH.toFixed(2)}px;--bar-color:${rgba(hex, 0.78)}" data-tip="${escAttr(rowTip)}">
+      const done = w.done === true;
+      axisHTML += `<div class="g-axis-row ${done ? 'is-done' : ''}" style="height:${rowH.toFixed(2)}px;--bar-color:${rgba(hex, 0.78)}" data-tip="${escAttr(rowTip)}">
         <span class="g-row-swatch" aria-hidden="true"></span>
-        <span class="g-row-text"><span class="g-row-name">${esc(name)}</span></span>
+        <span class="g-row-text"><span class="g-row-name">${done ? '<span class="g-row-check" aria-hidden="true">✓</span>' : ''}${esc(name)}</span></span>
         <span class="g-row-resize" data-gantt-row-resize="${escAttr(w.fullKey)}" data-resize-base="${metric.base.toFixed(2)}" aria-hidden="true"></span>
       </div>`;
       rowLinesHTML += `<div class="g-hline" style="top:${(metric.top + rowH - 1).toFixed(2)}px"></div>`;
       const selected = located && located.projectId === w.projectId && located.rowId === w.rowId && located.colId === w.colId;
       const showLabel = barW >= 76 && rowH >= 22;
       const warn = w.conflictList.length ? `<span class="g-bar-warn" aria-hidden="true">${warnIconSvg()}</span>` : '';
-      barsHTML += `<button type="button" class="g-bar ${selected ? 'is-selected' : ''}" data-action="gantt-locate" data-project-id="${escAttr(w.projectId)}" data-row-id="${escAttr(w.rowId)}" data-col-id="${escAttr(w.colId)}" aria-label="Locate ${escAttr(w.value)} in the editor" style="left:${left.toFixed(2)}px;top:${top.toFixed(2)}px;width:${barW.toFixed(2)}px;height:${barH.toFixed(2)}px;--bar-color:${barColor}" data-tip="${escAttr(rowTip)}">${showLabel ? `<span class="g-bar-label">${esc(w.value)}</span>` : ''}${warn}</button>`;
+      const doneMark = done ? '<span class="g-bar-done" aria-hidden="true">✓</span>' : '';
+      barsHTML += `<button type="button" class="g-bar ${selected ? 'is-selected' : ''} ${done ? 'is-done' : ''}" data-action="gantt-locate" data-project-id="${escAttr(w.projectId)}" data-row-id="${escAttr(w.rowId)}" data-col-id="${escAttr(w.colId)}" aria-label="Locate ${escAttr(w.value)} in the editor${done ? ' — done' : ''}" style="left:${left.toFixed(2)}px;top:${top.toFixed(2)}px;width:${barW.toFixed(2)}px;height:${barH.toFixed(2)}px;--bar-color:${barColor}" data-tip="${escAttr(rowTip)}">${doneMark}${showLabel ? `<span class="g-bar-label">${esc(w.value)}</span>` : ''}${warn}</button>`;
     });
 
     return `<div class="gantt-inner ${model.compact ? 'is-compact' : ''}" style="--gantt-axis-w:${model.axisW}px">
@@ -5510,6 +5642,10 @@
       if (!(t instanceof Element)) return;
       if (t.matches('[data-work-input]')) {
         commitWorkInputEdit(t);
+        return;
+      }
+      if (t.matches('[data-done-check]')) {
+        setCellDone(t.dataset.rowId, t.dataset.colId, t.checked);
         return;
       }
       if (t.matches('select[data-share-role]')) {

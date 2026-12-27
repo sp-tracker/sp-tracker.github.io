@@ -1931,6 +1931,47 @@ body.is-resizing-row * {
   font-weight: 700;
 }
 
+/* ---- Done tasks (editor cells) ---- */
+.work-cell.is-done {
+  background-image: repeating-linear-gradient(135deg, rgba(127, 199, 154, 0.075) 0, rgba(127, 199, 154, 0.075) 1px, transparent 1px, transparent 7px);
+}
+
+.done-flag {
+  position: absolute;
+  top: 50%;
+  left: 6px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  color: #7fc79a;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.done-flag svg {
+  display: block;
+  width: 11px;
+  height: 11px;
+}
+
+.work-cell.is-done .work-input {
+  padding-left: 22px;
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: rgba(127, 199, 154, 0.85);
+  text-decoration-thickness: 1px;
+}
+
+.work-cell.is-done:focus-within .work-input {
+  color: var(--ink);
+}
+
+.work-cell.is-done.has-conflict .work-input {
+  padding-right: 48px;
+}
+
 .cell-tools {
   position: absolute;
   top: 50%;
@@ -2364,6 +2405,56 @@ body.is-resizing-row * {
   z-index: 6;
   border-color: var(--ink-2);
   box-shadow: 0 0 0 2px var(--ink), 0 0 0 4px rgba(210, 214, 221, 0.2);
+}
+
+/* ---- Done tasks (Gantt bars + labels) ---- */
+.g-bar.is-done {
+  border-style: dashed;
+  border-color: rgba(210, 214, 221, 0.42);
+  background-image: repeating-linear-gradient(135deg, rgba(5, 6, 7, 0.46) 0, rgba(5, 6, 7, 0.46) 3px, rgba(5, 6, 7, 0) 3px, rgba(5, 6, 7, 0) 8px);
+  opacity: 0.78;
+}
+
+.g-bar.is-done:hover,
+.g-bar.is-done.is-selected {
+  opacity: 1;
+}
+
+.g-bar-done {
+  flex: 0 0 auto;
+  margin-right: 4px;
+  color: #c9f2d6;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+}
+
+.g-bar.is-done .g-bar-label {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  opacity: 0.92;
+}
+
+.g-axis-row.is-done .g-row-name {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: rgba(127, 199, 154, 0.65);
+}
+
+.g-axis-row.is-done .g-row-swatch {
+  opacity: 0.55;
+}
+
+.g-row-check {
+  display: inline-block;
+  margin-right: 4px;
+  color: #7fc79a;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  text-decoration: none;
 }
 
 .g-bar-label {
@@ -3149,6 +3240,11 @@ body.is-resizing-row * {
   border-left-style: dashed;
 }
 
+.history-item.is-done {
+  border-left-color: rgba(127, 199, 154, 0.75);
+  background: rgba(127, 199, 154, 0.05);
+}
+
 .history-action {
   display: flex;
   align-items: center;
@@ -3460,6 +3556,98 @@ body.is-resizing-row * {
   font-weight: 500;
   line-height: 1.55;
   letter-spacing: 0.025em;
+}
+
+/* ---- Mark as done toggle (cell menu) ---- */
+.pred-done-section {
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(127, 199, 154, 0.035);
+}
+
+.pred-done {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pred-done.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.pred-done-check {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pred-done-box {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line-strong);
+  background: #07080a;
+  color: transparent;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pred-done-box svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+
+.pred-done:hover .pred-done-box {
+  border-color: rgba(210, 214, 221, 0.55);
+}
+
+.pred-done.is-disabled:hover .pred-done-box {
+  border-color: var(--line-strong);
+}
+
+.pred-done-check:focus-visible + .pred-done-box {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.pred-done-check:checked + .pred-done-box {
+  border-color: rgba(127, 199, 154, 0.8);
+  background: rgba(127, 199, 154, 0.16);
+  color: #8fd1a6;
+}
+
+.pred-done-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pred-done-label {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.pred-done.is-checked .pred-done-label {
+  color: #a5dcb8;
+}
+
+.pred-done-meta {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .pred-section {

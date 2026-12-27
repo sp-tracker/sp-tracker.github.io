@@ -52,6 +52,8 @@ Local hosts with a reachable Node server always use local mode. Add `?cloud=1` t
 8. **First sign-in:** open the Pages URL and press **CONTINUE WITH GOOGLE** (or sign in with an existing ID). The first account becomes **ADMIN**. Use **USERS** to create ID accounts, and **SHARE** on a book card (or in the book menu) to add collaborators as `EDITOR` or `VIEWER`.
 
 > **Note:** local SQLite books are separate from cloud books. Cloud starts empty — create books there with `+ NEW BOOK` (there is no automatic upload from `data/tracker.db`).
+>
+> **Seeding the example book:** `node scripts/create-cloud-example-book.mjs` creates (or replaces) the three-project **“Solar Rooftop Programme — Example”** book (52 tasks, multi-day events, predecessor links, a few completed tasks) owned by `OWNER_EMAIL` (default `sadmansajid@iut-dhaka.edu`). Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the environment first; it never stores them.
 
 Tech notes for cloud mode:
 
@@ -84,6 +86,7 @@ Tech notes for cloud mode:
 - **Multi-day events (`ENDS`):** every task column has an `ENDS` column beside it. A blank `—` means the event finishes on the same day as the row's `DATE`; click it to pick a later end date in a calendar (`PICK END DATE`). End dates cannot be earlier than the start date. Clearing the task, the row date, `CLEAR` in the end-date calendar, or picking the start date again returns the event to single-day. Rescheduling a row moves its events' end dates by the same offset.
 - **Task columns:** columns are numbered automatically from left to right — `TASK 1`, `TASK 2`, `TASK 3`, … (older custom column names are replaced automatically, and columns are renumbered after deletion). Only the cells hold task/event names. Each column has its own saturated, semi-transparent color; its `⋮` menu lets you change the color, expand its edit history, or delete it. The `+` in the header (or the borderless `+` cells in the last rail) appends the next numbered task column together with its `ENDS` column.
 - **Task cells:** click and type a task name (press `Enter` or click away to commit). Clicking/focusing a populated task cell also highlights its corresponding bar in the Gantt chart and scrolls the chart to keep that bar in view. Hovering a task cell shows its audit details and the names of its current predecessors. The `⋮` button in each cell opens the **Event / Predecessors & History** panel.
+- **Mark as done:** in the event panel, tick **MARK AS DONE** to mark a named task complete. Completed cells show a green check mark, strikethrough text and a faint diagonal hatch in the editor; their Gantt bars become dashed, hatched and dimmed with a `✓` (the label rows get a `✓` and strikethrough too). Tooltips show `✓ DONE` with who/when, the event history records `MARKED DONE` / `REOPENED`, and the editor footer counts completed tasks (`… · N DONE`). Unticking reopens the task; clearing its name resets the status. Viewers see the status read-only; editors/admins can toggle it.
 - **Audit tooltips:** hover a date cell, `ENDS` cell, task cell, column header, tab or tab close control to see when and by which account it was last edited/created.
 - **Zoom & fit:** `−`, slider, `+`, **FULL LENGTH** (scales the table so every row fits inside the editor panel), **FULL WIDTH** (scales the table so every column fits across the panel), and a `100%` button that resets the editor zoom to exactly 100%. Status footer is flush with the panel edge and controls fill its height. **Click the zoom percentage** (e.g. `100%`) to type any zoom value directly — `Enter`/blur applies it, `Escape` cancels, and out-of-range values clamp to 10%–250%.
 
@@ -178,7 +181,8 @@ Simultaneous Project Tracker/
 ├─ .github/workflows/deploy-pages.yml   deploys public/ to GitHub Pages on push
 ├─ data/                 local runtime: tracker.db (existing books are kept; git-ignored)
 ├─ scripts/
-│  └─ create-demo-book.mjs  recreates the populated “UHPC Casting — Demo” book
+│  ├─ create-demo-book.mjs          recreates the local “UHPC Casting — Demo” book
+│  └─ create-cloud-example-book.mjs seeds the cloud “Solar Rooftop Programme — Example” book
 ├─ start.cmd             double-click launcher (starts server + opens browser)
 ├─ package.json          metadata + `npm start`; zero dependencies
 └─ README.md
