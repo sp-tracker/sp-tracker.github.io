@@ -234,7 +234,7 @@
       { keys: ['Alt', 'N'], desc: 'Insert a new row below the selected row' },
       { keys: ['Shift', 'C'], desc: 'Add a new task column at the far right' },
       { keys: ['Alt', 'M'], desc: 'Open the selected task cell’s three-dot event menu' },
-      { keys: ['Alt', 'P'], desc: 'Open the Add Predecessor panel for the selected task cell' },
+      { keys: ['Alt', 'P'], desc: 'Open the Predecessor Manager for the selected task cell' },
       { keys: ['Ctrl', 'K'], desc: 'Search books, projects and tasks (⌘K on macOS)' },
       { keys: ['↑', '↓', '←', '→'], join: 'space', desc: 'Move the selected cell' },
       { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or accept a selection' },
@@ -2204,7 +2204,10 @@
   function clampPopoverPosition(el, left, top) {
     const margin = 4;
     const maxLeft = Math.max(margin, window.innerWidth - el.offsetWidth - margin);
-    const maxTop = Math.max(margin, window.innerHeight - el.offsetHeight - margin);
+    // Keep the panel horizontally on screen, but let it be dragged down past the bottom
+    // edge so only its header/context bar stays visible (freeing room in the editor).
+    const minVisibleH = Math.min(el.offsetHeight, 40);
+    const maxTop = Math.max(margin, window.innerHeight - minVisibleH - margin);
     return { left: clamp(left, margin, maxLeft), top: clamp(top, margin, maxTop) };
   }
 
@@ -3011,22 +3014,12 @@
       </div>`;
     }).join('');
 
-    let addFlowHTML = '';
-    if (ro) {
-      addFlowHTML = '';
-    } else if (!value) {
-      addFlowHTML = `<div class="pred-empty pred-add-locked">Type a task name in this cell first. Predecessor events can only be linked to a named task.</div>`;
-    } else {
-      const candidates = listNamedWorks(p).filter((w) => candidateIsEligible(p, targetKey, w.key));
-      if (!candidates.length) {
-        addFlowHTML = `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already predecessors) can be added as predecessors.</div>`;
-      } else {
-        addFlowHTML = `<div class="pred-add-open-row">
-          <button type="button" class="btn-mini btn-dark btn-add-pred" data-action="pred-add-open">+ ADD PREDECESSOR</button>
-          <span class="pred-add-hint-inline">${candidates.length} eligible event${candidates.length === 1 ? '' : 's'}</span>
+    const managePredHTML = ro
+      ? ''
+      : `<div class="pred-add-open-row">
+          <button type="button" class="btn-mini btn-dark btn-add-pred" data-action="pred-manage-open">MANAGE PREDECESSORS</button>
+          <span class="pred-add-hint-inline">Open manager to add or remove</span>
         </div>`;
-      }
-    }
 
     let historyHTML = '';
     if (!hist.length) {
@@ -3048,7 +3041,7 @@
     }
 
     return `<div class="popover-head">
-        <span class="popover-head-title">EVENT / PREDECESSORS</span>
+        <span class="popover-head-title">EVENT MENU</span>
         <button type="button" class="pop-close" data-action="popover-close" aria-label="Close">×</button>
       </div>
       <div class="pred-context">
@@ -3058,8 +3051,9 @@
       ${doneBlock}
       <div class="pred-section">
         <div class="pred-section-head"><span>PREDECESSORS</span><span class="pred-count">${preds.length}</span></div>
-        ${preds.length ? `<div class="pred-list">${predItems}</div>` : `<div class="pred-empty">${ro ? 'No predecessors linked.' : 'No predecessors linked. Add one or several events that must happen before this event.'}</div>`}
-        ${addFlowHTML}
+        ${ro
+          ? (preds.length ? `<div class="pred-list">${predItems}</div>` : `<div class="pred-empty">No predecessors linked.</div>`)
+          : managePredHTML}
       </div>
       <div class="pred-section">
         <div class="pred-section-head"><span>EVENT HISTORY</span><span class="pred-count">${hist.length}</span></div>
@@ -3067,9 +3061,9 @@
       </div>`;
   }
 
-  // Separate panel used only for the Add Predecessor flow (opened from the event menu
-  // button or Alt+P). The main three-dot event menu no longer embeds this list/search.
-  function addPredecessorPanelHTML(pop) {
+  // Dedicated Predecessor Manager panel (opened from MANAGE PREDECESSORS / Alt+P).
+  // Shows the selected predecessors (with remove) plus the searchable add list.
+  function predecessorManagerPanelHTML(pop) {
     const p = activeProject();
     if (!p) return '';
     const row = getRow(p, pop.rowId);
@@ -3079,8 +3073,28 @@
     const cell = row.cells?.[col.id];
     const value = cell?.value?.trim() || '';
     const targetKey = workKey(row.id, col.id);
+    const preds = cell?.predecessors || [];
     const dateText = isValidDate(row.date) ? fmtDateShort(row.date) : 'No date';
-    const candidates = listNamedWorks(p).filter((w) => candidateIsEligible(p, targetKey, w.key));
+    const ro = isReadOnly();
+    const predItems = preds.map((pr) => {
+      const label = workLabelForKey(p, pr.key);
+      const anchor = pr.anchor === 'end' ? 'end' : 'start';
+      const anchorLabel = anchor === 'end' ? 'END DATE' : 'START DATE';
+      const removeBtn = ro
+        ? ''
+        : `<button type="button" class="pred-remove" data-action="pred-remove" data-pred-key="${escAttr(pr.key)}" aria-label="Remove predecessor ${escAttr(label)}" title="Remove predecessor">×</button>`;
+      return `<div class="pred-item">
+        <div class="pred-item-main">
+          <div class="pred-item-name"><span class="pred-anchor-tag ${anchor === 'end' ? 'is-end' : 'is-start'}">${anchorLabel}</span>${esc(label)}</div>
+          <div class="pred-item-meta">ADDED ${esc(fmtDateTime(pr.addedAt))}<br>BY ${esc(pr.addedByUsername || 'unknown')} · ID ${esc(fmtUserRef(pr.addedBy || 'unknown'))}</div>
+        </div>
+        ${removeBtn}
+      </div>`;
+    }).join('');
+    const selectedHTML = preds.length
+      ? `<div class="pred-list">${predItems}</div>`
+      : `<div class="pred-empty">No predecessors selected yet.${ro ? '' : ' Tick events below or click an eligible cell in the editor.'}</div>`;
+    const candidates = value ? listNamedWorks(p).filter((w) => candidateIsEligible(p, targetKey, w.key)) : [];
     const query = String(pop.search || '').trim().toLowerCase();
     const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
     let visibleCount = 0;
@@ -3107,31 +3121,45 @@
         </div>`;
       })
       .join('');
-    const bodyHTML = candidates.length
-      ? `<div class="pred-search">
+    let addBodyHTML = '';
+    if (ro) {
+      addBodyHTML = '';
+    } else if (!value) {
+      addBodyHTML = `<div class="pred-empty pred-add-locked">Type a task name in this cell first. Predecessor events can only be linked to a named task.</div>`;
+    } else if (candidates.length) {
+      addBodyHTML = `<div class="pred-search">
           <input type="search" class="pred-search-input" id="pred-search" name="pred-search" placeholder="Search events…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search predecessor events" value="${escAttr(pop.search || '')}">
         </div>
         <div class="pred-candidates">${items}<div class="pred-search-empty" data-pred-search-empty${visibleCount ? ' hidden' : ''}>No events match your search.</div></div>
         <div class="pred-add-hint">Tick one or several events (dated on or before this event), choose START or END date, then press Enter or ADD SELECTED. You can also click an eligible cell directly. Clicking empty space closes this panel. Drag the header to move it. Links stay inside this project.</div>
         <div class="pred-add-actions">
           <button type="button" class="btn-mini btn-dark" data-action="pred-add-selected" data-pred-add disabled>ADD SELECTED</button>
-          <button type="button" class="btn-mini" data-action="pred-add-cancel">CANCEL</button>
-        </div>`
-      : `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already predecessors) can be added as predecessors.</div>
-        <div class="pred-add-actions"><button type="button" class="btn-mini" data-action="pred-add-cancel">CANCEL</button></div>`;
+          <button type="button" class="btn-mini" data-action="pred-add-cancel">CLOSE</button>
+        </div>`;
+    } else {
+      addBodyHTML = `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already predecessors) can be added as predecessors.</div>
+        <div class="pred-add-actions"><button type="button" class="btn-mini" data-action="pred-add-cancel">CLOSE</button></div>`;
+    }
+    const addSectionHTML = ro
+      ? ''
+      : `<div class="pred-add-panel pred-manager-add">
+          <div class="pred-add-title"><span>ADD PREDECESSOR</span><span class="pred-count" data-pred-search-count>${visibleCount}</span></div>
+          ${addBodyHTML}
+        </div>`;
     return `<div class="popover-head">
-        <span class="popover-head-title">ADD PREDECESSOR</span>
+        <span class="popover-head-title">PREDECESSOR MANAGER</span>
         <button type="button" class="pop-close" data-action="popover-close" aria-label="Close">×</button>
       </div>
       <div class="pred-context">
-        <div class="pred-context-title">${value ? `Predecessor of “${esc(truncate(value, 64))}”` : 'Unnamed task'}</div>
+        <div class="pred-context-title">${value ? `Predecessors of “${esc(truncate(value, 64))}”` : 'Unnamed task'}</div>
         <div class="pred-context-meta">PROJECT / ${esc(p.name)} · ${esc(col.name)} · ROW ${rowIndex + 1} · ${esc(dateText)}</div>
       </div>
       <div class="popover-body pred-add-body">
-        <div class="pred-add-panel">
-          <div class="pred-add-title"><span>CHOOSE PREDECESSOR EVENTS</span><span class="pred-count" data-pred-search-count>${visibleCount}</span></div>
-          ${bodyHTML}
+        <div class="pred-add-panel pred-manager-selected">
+          <div class="pred-add-title"><span>SELECTED PREDECESSORS</span><span class="pred-count">${preds.length}</span></div>
+          ${selectedHTML}
         </div>
+        ${addSectionHTML}
       </div>`;
   }
 
@@ -3198,7 +3226,7 @@
   // (dated on or before the target) adds it as a predecessor (START date) and keeps
   // the panel open. Later, undated-empty or already-linked cells are ignored.
   function handlePredecessorCellPick(cellEl) {
-    if (!popover || popover.type !== 'predadd') return false;
+    if (!popover || popover.type !== 'predadd' || isReadOnly()) return false;
     if (!cellEl || !cellEl.classList.contains('work-cell')) return false;
     const p = activeProject();
     if (!p) return false;
@@ -3217,17 +3245,11 @@
     return true;
   }
 
-  function openAddPredecessorPanel(rowId, colId, anchorEl = null) {
-    if (!ensureCanEdit()) return false;
+  function openPredecessorManager(rowId, colId, anchorEl = null) {
     const p = activeProject();
     const row = getRow(p, rowId);
     const col = getColumn(p, colId);
     if (!p || !row || !col) return false;
-    const cell = row.cells?.[col.id];
-    if (!cell || !cell.value?.trim()) {
-      showToast('Type a task name first.');
-      return false;
-    }
     const key = `predadd:${rowId}:${colId}`;
     if (popover && popover.type === 'predadd' && popover.key === key) {
       focusPredecessorSearch();
@@ -3243,7 +3265,7 @@
       className: 'popover-pred popover-predadd',
       search: '',
       addedAny: false,
-      render: () => addPredecessorPanelHTML(pop),
+      render: () => predecessorManagerPanelHTML(pop),
     };
     openPopover(pop, anchor);
     focusPredecessorSearch();
@@ -3257,7 +3279,7 @@
     const cellEl = cellElForRef(ref);
     const btn = cellEl?.querySelector('.menu-btn');
     if (!cellEl || !btn) return false;
-    if (adding) return openAddPredecessorPanel(ref.rowId, ref.colId, btn);
+    if (adding) return openPredecessorManager(ref.rowId, ref.colId, btn);
     const key = `${ref.rowId}:${ref.colId}`;
     if (popover && popover.type === 'predecessor' && popover.key === key) return true;
     closePopover({ runCancel: false });
@@ -6491,6 +6513,7 @@
     'dp-clear',
     'reschedule-apply',
     'pred-add-open',
+    'pred-manage-open',
     'pred-add-selected',
     'pred-remove',
   ]);
@@ -6727,10 +6750,11 @@
         selectCell('work', el.dataset.rowId, el.dataset.colId, { scroll: false });
         togglePredecessorPanel(el.dataset.rowId, el.dataset.colId, el);
         break;
+      case 'pred-manage-open':
       case 'pred-add-open': {
         if (!popover || popover.type !== 'predecessor') break;
         const { rowId, colId, anchorEl } = popover;
-        openAddPredecessorPanel(rowId, colId, anchorEl);
+        openPredecessorManager(rowId, colId, anchorEl);
         break;
       }
       case 'pred-add-cancel':
@@ -6741,7 +6765,7 @@
         acceptSelectedPredecessors({ closeAfter: true });
         break;
       case 'pred-remove': {
-        if (!popover || popover.type !== 'predecessor') break;
+        if (!popover || (popover.type !== 'predecessor' && popover.type !== 'predadd')) break;
         if (removePredecessor(popover, el.dataset.predKey)) {
           markDirty();
           rerenderPopoverPreservingScroll();
@@ -6911,7 +6935,7 @@
       // Add-predecessor panel: clicking an editor cell body picks an event instead of
       // selecting/editing that cell, and never closes the add-predecessor panel by itself.
       // Cell tools (3-dot menu, conflict badge) keep their normal behavior.
-      if (popover && popover.type === 'predadd') {
+      if (popover && popover.type === 'predadd' && !isReadOnly()) {
         const pickCell = t.closest('#editor-scroll .e-cell[data-row-id]');
         if (pickCell && !t.closest('.cell-tools')) {
           handlePredecessorCellPick(pickCell);
@@ -7402,7 +7426,7 @@
       }
 
       if (popover && !popoverRoot().contains(t) && !t.closest('[data-pop-trigger]')) {
-        const addingPred = popover.type === 'predadd';
+        const addingPred = popover.type === 'predadd' && !isReadOnly();
         const pickCell = addingPred && t.closest('#editor-scroll .e-cell[data-row-id]');
         if (!pickCell) closePopover();
       }

@@ -3981,11 +3981,17 @@ body.is-resizing-row * {
   border-top: 1px solid var(--line);
 }
 
-/* Dedicated Add Predecessor popover: the panel fills the popover body directly. */
+/* Dedicated Predecessor Manager popover: sections fill the popover body directly. */
 .popover-predadd .pred-add-panel {
   margin-top: 0;
   padding-top: 0;
   border-top: 0;
+}
+
+.popover-predadd .pred-add-panel + .pred-add-panel {
+  margin-top: 13px;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
 }
 
 .popover-predadd .popover-head,
