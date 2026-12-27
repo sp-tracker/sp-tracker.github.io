@@ -10,12 +10,17 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://*.supabase.co; base-uri 'none'; form-action 'self'; frame-ancestors 'none'">
   <title>Simultaneous Project Tracker</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="./styles.css">
   <script src="./config.js"></script>
 </head>
 <body>
   <!-- ============================== AUTH ============================== -->
   <section id="screen-auth" class="screen screen-auth">
+    <button type="button" class="theme-toggle auth-theme-toggle" data-action="toggle-theme" aria-label="Switch theme">
+      <span class="theme-icon theme-icon-sun" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.42 1.42M11.53 11.53l1.42 1.42M12.95 3.05l-1.42 1.42M4.47 11.53l-1.42 1.42" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg></span>
+      <span class="theme-icon theme-icon-moon" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M13.4 9.9A5.9 5.9 0 0 1 6.1 2.6 5.9 5.9 0 1 0 13.4 9.9Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter"/></svg></span>
+    </button>
     <div class="auth-poster" aria-hidden="true">
       <div class="poster-body">
         <h1 class="poster-title">
@@ -97,6 +102,11 @@
         <span class="brand-name">SIMULTANEOUS PROJECT TRACKER</span>
       </div>
       <div class="books-account">
+        <button type="button" class="btn-top btn-icon" data-action="open-search" aria-label="Search books" data-tip="SEARCH&#10;Find a book in the library."><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.3 10.3 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg></button>
+        <button type="button" class="btn-top btn-icon theme-toggle" data-action="toggle-theme" aria-label="Switch theme" data-tip="THEME&#10;Switch between dark and light.">
+          <span class="theme-icon theme-icon-sun" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.42 1.42M11.53 11.53l1.42 1.42M12.95 3.05l-1.42 1.42M4.47 11.53l-1.42 1.42" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg></span>
+          <span class="theme-icon theme-icon-moon" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M13.4 9.9A5.9 5.9 0 0 1 6.1 2.6 5.9 5.9 0 1 0 13.4 9.9Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter"/></svg></span>
+        </button>
         <button type="button" class="btn-top btn-top-admin" id="books-admin-btn" data-action="open-admin" hidden>USERS</button>
         <span class="account-id" id="books-account-id">ID · —</span>
         <span class="account-name" id="books-account-name">—</span>

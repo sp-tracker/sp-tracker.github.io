@@ -117,6 +117,7 @@
       ganttAxisW: null,
       ganttAxisWCurrent: 240,
       ganttRowHeights: {},
+      selectedCell: null,
     };
   }
 
@@ -133,6 +134,7 @@
   let popover = null;
   let modalKind = null;
   let toastTimer = null;
+  let searchState = null;
   const tipState = { target: null, pinned: false };
 
   /* ======================================================================
@@ -141,6 +143,40 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function searchIconSvg() {
+    return '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.3 10.3 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/></svg>';
+  }
+
+  function themeToggleIconsHTML() {
+    return `<span class="theme-icon theme-icon-sun" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><circle cx="8" cy="8" r="3.1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.42 1.42M11.53 11.53l1.42 1.42M12.95 3.05l-1.42 1.42M4.47 11.53l-1.42 1.42" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg></span><span class="theme-icon theme-icon-moon" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M13.4 9.9A5.9 5.9 0 0 1 6.1 2.6 5.9 5.9 0 1 0 13.4 9.9Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter"/></svg></span>`;
+  }
+
+  function currentTheme() {
+    const attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'light' || attr === 'dark') return attr;
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+
+  function refreshThemeUi() {
+    const theme = currentTheme();
+    const label = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+    const tip = `THEME\n${theme === 'dark' ? 'Dark theme is active. Click for light.' : 'Light theme is active. Click for dark.'}`;
+    $$('[data-action="toggle-theme"]').forEach((btn) => {
+      btn.setAttribute('aria-label', label);
+      if (btn.dataset.tip !== undefined) btn.dataset.tip = tip;
+    });
+  }
+
+  function toggleTheme() {
+    if (window.SPTTheme && typeof window.SPTTheme.toggle === 'function') {
+      window.SPTTheme.toggle();
+    } else {
+      document.documentElement.setAttribute('data-theme', currentTheme() === 'dark' ? 'light' : 'dark');
+    }
+    refreshThemeUi();
+    if (window.SPTTheme && typeof window.SPTTheme.apply === 'function') window.SPTTheme.apply();
+  }
 
   function isMobileUi() {
     return window.matchMedia('(max-width: 760px)').matches;
@@ -469,6 +505,208 @@
     const works = countProjectWorks(project);
     const done = countProjectDone(project);
     return `${rows} ROW${rows === 1 ? '' : 'S'} · ${works} TASK${works === 1 ? '' : 'S'}${done ? ` · ${done} DONE` : ''}`;
+  }
+
+  /* ---- Editor cell selection + spreadsheet-style editing ---- */
+
+  function normalizedCellSelection(project) {
+    const ref = state.ui.selectedCell;
+    if (!ref || !project) {
+      if (state.ui.selectedCell) state.ui.selectedCell = null;
+      return null;
+    }
+    if (!['date', 'work', 'ends'].includes(ref.kind) || !getRow(project, ref.rowId)) {
+      state.ui.selectedCell = null;
+      return null;
+    }
+    if ((ref.kind === 'work' || ref.kind === 'ends') && !getColumn(project, ref.colId)) {
+      state.ui.selectedCell = null;
+      return null;
+    }
+    return ref;
+  }
+
+  function cellElForRef(ref) {
+    if (!ref) return null;
+    const rid = cssEscape(ref.rowId || '');
+    if (ref.kind === 'date') return document.querySelector(`#editor-scroll .date-cell[data-row-id="${rid}"]`);
+    if (!ref.colId) return null;
+    const cid = cssEscape(ref.colId);
+    if (ref.kind === 'work') return document.querySelector(`#editor-scroll .work-cell[data-row-id="${rid}"][data-col-id="${cid}"]`);
+    if (ref.kind === 'ends') return document.querySelector(`#editor-scroll .ends-cell[data-row-id="${rid}"][data-col-id="${cid}"]`);
+    return null;
+  }
+
+  function selectCell(kind, rowId, colId = '', { scroll = false } = {}) {
+    if (!rowId) return null;
+    state.ui.selectedCell = { kind, rowId, colId: colId || '' };
+    for (const el of $$('#editor-scroll .e-cell.is-selected')) el.classList.remove('is-selected');
+    const el = cellElForRef(state.ui.selectedCell);
+    if (el) {
+      el.classList.add('is-selected');
+      if (scroll) {
+        try {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch {
+          el.scrollIntoView();
+        }
+      }
+    }
+    return el;
+  }
+
+  function clearCellSelection() {
+    state.ui.selectedCell = null;
+    for (const el of $$('#editor-scroll .e-cell.is-selected')) el.classList.remove('is-selected');
+  }
+
+  function cellOrderForProject(project) {
+    const order = [{ kind: 'date', colId: '' }];
+    for (const c of project.columns || []) {
+      order.push({ kind: 'work', colId: c.id });
+      order.push({ kind: 'ends', colId: c.id });
+    }
+    return order;
+  }
+
+  function navigateCellSelection(direction) {
+    const p = activeProject();
+    const ref = normalizedCellSelection(p);
+    if (!p || !ref) return false;
+    const ri = p.rows.findIndex((r) => r.id === ref.rowId);
+    if (ri < 0) return false;
+    const order = cellOrderForProject(p);
+    const ci = order.findIndex((c) => c.kind === ref.kind && (c.colId || '') === (ref.colId || ''));
+    if (ci < 0) return false;
+    let nr = ri;
+    let nc = ci;
+    if (direction === 'up') {
+      nr = Math.max(0, ri - 1);
+    } else if (direction === 'down') {
+      nr = Math.min(p.rows.length - 1, ri + 1);
+    } else if (direction === 'left') {
+      nc = ci - 1;
+      if (nc < 0) {
+        if (ri > 0) {
+          nr = ri - 1;
+          nc = order.length - 1;
+        } else {
+          nc = 0;
+        }
+      }
+    } else if (direction === 'right') {
+      nc = ci + 1;
+      if (nc >= order.length) {
+        if (ri < p.rows.length - 1) {
+          nr = ri + 1;
+          nc = 0;
+        } else {
+          nc = order.length - 1;
+        }
+      }
+    } else {
+      return false;
+    }
+    if (nr === ri && nc === ci) return false;
+    const target = order[nc];
+    const row = p.rows[nr];
+    if (!target || !row) return false;
+    selectCell(target.kind, row.id, target.colId, { scroll: true });
+    return true;
+  }
+
+  function selectCellBelow(rowId, colId) {
+    const p = activeProject();
+    if (!p) return;
+    const idx = p.rows.findIndex((r) => r.id === rowId);
+    if (idx < 0) return;
+    const next = p.rows[idx + 1];
+    if (next) selectCell('work', next.id, colId, { scroll: true });
+    else selectCell('work', rowId, colId);
+  }
+
+  function enterWorkCellEdit(cellEl) {
+    if (!cellEl) return false;
+    if (!ensureCanEdit()) return false;
+    const p = activeProject();
+    if (!p) return false;
+    const rowId = cellEl.dataset.rowId;
+    const colId = cellEl.dataset.colId;
+    if (!getRow(p, rowId) || !getColumn(p, colId)) return false;
+    const input = cellEl.querySelector('[data-work-input]');
+    if (!input) return false;
+    const prev = $('#editor-scroll .work-cell.is-editing');
+    if (prev && prev !== cellEl) {
+      const prevInput = prev.querySelector('[data-work-input]');
+      if (prevInput) prevInput.blur();
+    }
+    selectCell('work', rowId, colId, { scroll: false });
+    cellEl.classList.add('is-editing');
+    input.removeAttribute('readonly');
+    input.setAttribute('aria-readonly', 'false');
+    input.setAttribute('tabindex', '0');
+    input.focus({ preventScroll: true });
+    const end = input.value.length;
+    try {
+      input.setSelectionRange(end, end);
+    } catch {
+      /* ignore */
+    }
+    try {
+      input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+
+  function exitWorkCellEdit(input) {
+    if (!input) return;
+    const cellEl = input.closest?.('.work-cell');
+    if (!cellEl) return;
+    cellEl.classList.remove('is-editing');
+    input.setAttribute('readonly', '');
+    input.setAttribute('tabindex', '-1');
+    input.setAttribute('aria-readonly', isReadOnly() ? 'true' : 'false');
+  }
+
+  function editSelectedCell() {
+    const p = activeProject();
+    const ref = normalizedCellSelection(p);
+    if (!p || !ref) return;
+    if (ref.kind === 'work') {
+      const el = cellElForRef(ref);
+      if (el) enterWorkCellEdit(el);
+      return;
+    }
+    if (!ensureCanEdit()) return;
+    const el = cellElForRef(ref);
+    if (ref.kind === 'date') {
+      toggleDatePicker(ref.rowId, el || document.body);
+    } else if (ref.kind === 'ends') {
+      toggleDatePicker(ref.rowId, el || document.body, { endColId: ref.colId });
+    }
+  }
+
+  function handleEditorCellPointer(cellEl) {
+    if (!cellEl) return;
+    let kind = '';
+    let colId = '';
+    if (cellEl.classList.contains('date-cell')) kind = 'date';
+    else if (cellEl.classList.contains('ends-cell')) {
+      kind = 'ends';
+      colId = cellEl.dataset.colId || '';
+    } else if (cellEl.classList.contains('work-cell')) {
+      kind = 'work';
+      colId = cellEl.dataset.colId || '';
+    }
+    if (!kind) return;
+    const rowId = cellEl.dataset.rowId;
+    const prev = state.ui.selectedCell;
+    const wasSelected = !!prev && prev.kind === kind && prev.rowId === rowId && (prev.colId || '') === colId;
+    selectCell(kind, rowId, colId, { scroll: false });
+    // On touch screens a second tap on the selected cell opens the editor (desktop uses Enter / double-click).
+    if (isMobileUi() && wasSelected && !cellEl.classList.contains('is-editing')) editSelectedCell();
   }
 
   function cellValue(row, colId) {
@@ -2496,6 +2734,8 @@
         ${tabs}
         <button type="button" class="tab-add" data-action="add-project" data-tip="NEW PROJECT TAB&#10;Adds a project to this book. Double-click its name to rename." aria-label="New project tab">${plusIconSvg()}</button>
       </div>
+      <button type="button" class="tabbar-icon-btn" data-action="open-search" data-tip="SEARCH&#10;Find projects and tasks in this book." aria-label="Search this book">${searchIconSvg()}</button>
+      <button type="button" class="tabbar-icon-btn theme-toggle" data-action="toggle-theme" data-tip="THEME&#10;Switch between dark and light." aria-label="Switch theme">${themeToggleIconsHTML()}</button>
       <div class="tab-menu-wrap" id="tab-menu-wrap">
         <button type="button" class="tab-menu-trigger" id="tab-menu-trigger" data-action="toggle-tab-menu" data-state="${state.saveStatus}" aria-haspopup="menu" aria-expanded="false" aria-label="Book menu: account, save status, removal log, log out">${dotsIconSvg()}</button>
         <div class="tab-menu" id="tab-menu" role="menu">
@@ -2512,6 +2752,7 @@
         </div>
       </div>`;
     updateSaveChip();
+    refreshThemeUi();
   }
 
   function updateActiveTabDom() {
@@ -2538,6 +2779,7 @@
     // (2+ chips) stays intact while editor tabs change.
     if (state.ui.ganttSelected.length <= 1) state.ui.ganttSelected = [];
     state.ui.locatedWork = null;
+    state.ui.selectedCell = null;
     closePopover();
     closeTabMenu();
     closeMobileSheets();
@@ -2768,7 +3010,9 @@
     const btn = endEl.querySelector('.ends-trigger');
     if (!btn) return;
     btn.innerHTML = endsTriggerInnerHTML(ends);
-    btn.disabled = ends.disabled;
+    const locked = ends.disabled || isReadOnly();
+    btn.classList.toggle('is-locked', locked);
+    btn.setAttribute('aria-disabled', locked ? 'true' : 'false');
     btn.classList.toggle('has-end', !!ends.endDate);
     btn.classList.toggle('is-empty', !ends.endDate);
     btn.setAttribute('aria-label', `${col.name} end date: ${ends.endDate ? ends.label : 'same day as start'}`);
@@ -2787,6 +3031,7 @@
     const scroll = $('#editor-scroll');
 
     if (!p) {
+      state.ui.selectedCell = null;
       scroll.innerHTML = `<div class="empty-state"><h3>NO PROJECTS IN THIS BOOK.</h3><p>Add a project tab to start its editor. Each project gets its own task columns, dates and predecessor links.</p><button type="button" class="btn btn-solid" data-action="add-project"><span aria-hidden="true">+</span> NEW PROJECT TAB</button></div>`;
       renderEditorControls();
       syncEditorZoomUI();
@@ -2816,6 +3061,7 @@
     const located = state.ui.locatedWork;
     const ro = isReadOnly();
     const roAttr = ro ? ' disabled' : '';
+    const sel = normalizedCellSelection(project);
 
     let html = `<div class="editor-sheet" role="grid" aria-label="${escAttr(project.name)} schedule editor" style="grid-template-columns:${template}">`;
 
@@ -2845,8 +3091,9 @@
       const rowTip = auditTip('DATE CELL', row, true);
       const dowInitial = hasDate ? weekdayShort(row.date) : '·';
       const dateText = hasDate ? fmtDateShort(row.date) : 'Pick date';
-      html += `<div class="e-cell date-cell" role="gridcell" data-row-id="${escAttr(row.id)}" data-tip="${escAttr(rowTip)}">
-        <button type="button" class="date-trigger ${hasDate ? '' : 'is-empty'}" data-date-trigger data-action="date-open" data-pop-trigger data-row-id="${escAttr(row.id)}" aria-label="Row ${ri + 1} date: ${hasDate ? escAttr(`${dateText} (${weekdayShort(row.date)})`) : 'not set'}. ${ro ? 'View only' : 'Open calendar'}"${roAttr}><span class="date-value">${esc(dateText)}</span><span class="date-dow" aria-hidden="true">${esc(dowInitial)}</span></button>
+      const dateSelected = sel && sel.kind === 'date' && sel.rowId === row.id;
+      html += `<div class="e-cell date-cell ${dateSelected ? 'is-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-tip="${escAttr(rowTip)}">
+        <button type="button" class="date-trigger ${hasDate ? '' : 'is-empty'}" data-date-trigger data-pop-trigger data-row-id="${escAttr(row.id)}" aria-label="Row ${ri + 1} date: ${hasDate ? escAttr(`${dateText} (${weekdayShort(row.date)})`) : 'not set'}. ${ro ? 'View only' : 'Press Enter or double-click to open the calendar'}"><span class="date-value">${esc(dateText)}</span><span class="date-dow" aria-hidden="true">${esc(dowInitial)}</span></button>
         <button type="button" class="row-del" data-action="row-delete" data-row-id="${escAttr(row.id)}" data-tip="DELETE ROW&#10;Removes this date and all task cells in the row." aria-label="Delete row ${ri + 1}"${roAttr}>×</button>
       </div>`;
 
@@ -2860,15 +3107,18 @@
         const hasTip = cell && (cell.updatedAt || cell.createdAt);
         const isLocated = located && located.projectId === project.id && located.rowId === row.id && located.colId === col.id;
         const isDone = cell?.done === true && !!trimmed;
+        const workSelected = sel && sel.kind === 'work' && sel.rowId === row.id && sel.colId === col.id;
         const label = `${col.name}, row ${ri + 1}: ${trimmed || 'empty'}${isDone ? ' — done' : ''}`;
-        html += `<div class="e-cell work-cell ${trimmed ? 'has-value' : ''} ${isDone ? 'is-done' : ''} ${list.length ? 'has-conflict' : ''} ${isLocated ? 'is-located' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${hasTip ? `data-tip="${escAttr(taskCellTip(project, row.id, col.id, cell))}"` : ''} style="--cell-bg:${rgba(hex, trimmed ? 0.105 : 0.035)}">
+        html += `<div class="e-cell work-cell ${trimmed ? 'has-value' : ''} ${isDone ? 'is-done' : ''} ${list.length ? 'has-conflict' : ''} ${isLocated ? 'is-located' : ''} ${workSelected ? 'is-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${hasTip ? `data-tip="${escAttr(taskCellTip(project, row.id, col.id, cell))}"` : ''} style="--cell-bg:${rgba(hex, trimmed ? 0.105 : 0.035)};--cell-color:${hex}">
           ${isDone ? doneFlagHTML() : ''}
-          <input class="work-input" type="text" data-work-input data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" value="${escAttr(value)}" maxlength="80" autocomplete="off" spellcheck="true" placeholder="" aria-label="${escAttr(label)}"${ro ? ' readonly aria-readonly="true"' : ''}>
+          <input class="work-input" type="text" data-work-input data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" value="${escAttr(value)}" maxlength="80" autocomplete="off" spellcheck="true" placeholder="" aria-label="${escAttr(label)}" readonly aria-readonly="${ro ? 'true' : 'false'}" tabindex="-1">
           <div class="cell-tools">${conflictBtnHTML(list, row.date)}${menuBtnHTML(row.id, col.id, `${col.name} · ${trimmed ? `“${truncate(trimmed, 34)}”` : 'empty'}`)}</div>
         </div>`;
         const ends = endsState(row, cell);
-        html += `<div class="e-cell ends-cell ${ends.endDate ? 'has-end' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" data-tip="${escAttr(ends.tip)}">
-          <button type="button" class="ends-trigger ${ends.endDate ? 'has-end' : 'is-empty'}" data-action="end-date-open" data-pop-trigger data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${ends.disabled || ro ? 'disabled' : ''} aria-label="${escAttr(`Row ${ri + 1} ${col.name} end date: ${ends.endDate ? ends.label : 'same day as start'}`)}">${endsTriggerInnerHTML(ends)}</button>
+        const endsSelected = sel && sel.kind === 'ends' && sel.rowId === row.id && sel.colId === col.id;
+        const endsLocked = ends.disabled || ro;
+        html += `<div class="e-cell ends-cell ${ends.endDate ? 'has-end' : ''} ${endsSelected ? 'is-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" data-tip="${escAttr(ends.tip)}">
+          <button type="button" class="ends-trigger ${ends.endDate ? 'has-end' : 'is-empty'} ${endsLocked ? 'is-locked' : ''}" data-pop-trigger data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" aria-disabled="${endsLocked ? 'true' : 'false'}" aria-label="${escAttr(`Row ${ri + 1} ${col.name} end date: ${ends.endDate ? ends.label : 'same day as start'}`)}">${endsTriggerInnerHTML(ends)}</button>
         </div>`;
       });
       html += `<button type="button" class="e-cell add-col-cell" data-action="add-column" tabindex="-1" aria-label="Add task column"${roAttr}>${plusIconSvg()}</button>`;
@@ -3942,6 +4192,7 @@
       }
     }
     scrollEditorToLocatedCell(rowId, colId);
+    selectCell('work', rowId, colId, { scroll: false });
 
     // Toggle highlight on the clicked Gantt bar without rebuilding the chart.
     $$('#gantt-scroll .g-bar.is-selected').forEach((b) => b.classList.remove('is-selected'));
@@ -4859,6 +5110,8 @@
       shareState.members = members;
       shareState.busy = false;
       renderShareModal();
+      const nextInput = $('#share-add-id');
+      if (nextInput) nextInput.focus();
       showToast(
         result && result.pending
           ? `Invite saved for ${identifier} — access starts after their first sign-in.`
@@ -5120,6 +5373,229 @@
   }
 
   /* ======================================================================
+     SEARCH MENU (Ctrl+K) — library + active book
+     ====================================================================== */
+
+  function openSearchMenu() {
+    if (!state.user) return;
+    let scope = '';
+    if (state.screen === 'app' && state.activeBook) scope = 'editor';
+    else if (state.screen === 'books') scope = 'books';
+    if (!scope) return;
+    closePopover({ runCancel: false });
+    closeTabMenu();
+    closeMobileSheets();
+    hideTooltip();
+    searchState = { scope, query: '', active: 0, items: [] };
+    const placeholder = scope === 'books' ? 'Search books…' : 'Search projects and tasks in this book…';
+    openModal(
+      `<div class="modal-backdrop search-backdrop" data-backdrop>
+        <div class="search-box" role="dialog" aria-modal="true" aria-label="Search">
+          <div class="search-top">
+            <span class="search-top-icon" aria-hidden="true">${searchIconSvg()}</span>
+            <input id="search-input" type="text" placeholder="${escAttr(placeholder)}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="${escAttr(placeholder)}" data-autofocus>
+            <button type="button" class="search-close" data-action="modal-close" aria-label="Close search">ESC</button>
+          </div>
+          <div id="search-results" class="search-results" role="listbox" aria-label="Search results"></div>
+          <div class="search-foot"><span>↑↓ NAVIGATE</span><span>ENTER OPEN</span><span>ESC CLOSE</span></div>
+        </div>
+      </div>`,
+      'search'
+    );
+    updateSearchResults();
+  }
+
+  function computeSearchResults() {
+    if (!searchState) return [];
+    const query = searchState.query.trim().toLowerCase();
+    const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
+    const matches = (hay) => tokens.every((tok) => hay.includes(tok));
+
+    if (searchState.scope === 'books') {
+      const books = Array.isArray(state.books) ? state.books : [];
+      const list = books.filter((b) =>
+        matches(`${b.name || ''} ${b.ownerUsername || ''} ${b.role || ''} ${b.id || ''}`.toLowerCase())
+      );
+      if (query) {
+        list.sort((a, b) => {
+          const an = String(a.name || '').toLowerCase();
+          const bn = String(b.name || '').toLowerCase();
+          const as = an.startsWith(query) ? 0 : an.includes(query) ? 1 : 2;
+          const bs = bn.startsWith(query) ? 0 : bn.includes(query) ? 1 : 2;
+          return as - bs;
+        });
+      }
+      return list.map((book) => ({
+        kind: 'book',
+        bookId: book.id,
+        title: book.name,
+        meta: [
+          `${book.projectCount || 0} PROJECT${book.projectCount === 1 ? '' : 'S'}`,
+          `${book.workCount || 0} TASK${book.workCount === 1 ? '' : 'S'}`,
+          book.role ? book.role.toUpperCase() : '',
+          book.ownerUsername ? `OWNER ${book.ownerUsername}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        colors: Array.isArray(book.colors) ? book.colors.slice(0, 3) : [],
+      }));
+    }
+
+    const projects = getProjects();
+    const out = [];
+    for (const p of projects) {
+      if (!matches(String(p.name || '').toLowerCase())) continue;
+      const taskCount = countProjectWorks(p);
+      out.push({
+        kind: 'project',
+        projectId: p.id,
+        title: p.name,
+        meta: `PROJECT TAB · ${p.rows.length} ROW${p.rows.length === 1 ? '' : 'S'} · ${taskCount} TASK${taskCount === 1 ? '' : 'S'}`,
+        color: p.color,
+      });
+    }
+
+    const tasks = [];
+    for (const p of projects) {
+      for (const row of p.rows || []) {
+        const dateOk = isValidDate(row.date);
+        const dateText = dateOk ? `${fmtDateShort(row.date)} ${weekdayShort(row.date)}` : 'No date';
+        for (const col of p.columns || []) {
+          const cell = row.cells?.[col.id];
+          const value = (cell?.value || '').trim();
+          if (!value) continue;
+          const done = cell?.done === true;
+          const hay = `${p.name} ${col.name} ${value} ${dateOk ? row.date : ''} ${dateText} ${done ? 'done' : ''}`.toLowerCase();
+          if (!matches(hay)) continue;
+          tasks.push({
+            kind: 'task',
+            projectId: p.id,
+            rowId: row.id,
+            colId: col.id,
+            projectName: p.name,
+            colName: col.name,
+            value,
+            dateText,
+            done,
+            color: col.color || COLUMN_ORDER[0],
+          });
+        }
+      }
+    }
+    if (query) {
+      tasks.sort((a, b) => {
+        const av = a.value.toLowerCase();
+        const bv = b.value.toLowerCase();
+        const as = av.startsWith(query) ? 0 : av.includes(query) ? 1 : 2;
+        const bs = bv.startsWith(query) ? 0 : bv.includes(query) ? 1 : 2;
+        return as - bs;
+      });
+    }
+    for (const item of tasks.slice(0, 80)) out.push(item);
+    return out;
+  }
+
+  function searchResultHTML(item, index) {
+    const active = index === (searchState?.active || 0);
+    if (item.kind === 'book') {
+      const dots = (item.colors.length ? item.colors : ['#8a94a4'])
+        .map((hex) => `<i style="background:${rgba(safeHex(hex, '#8a94a4', true), 0.72)}"></i>`)
+        .join('');
+      return `<button type="button" class="search-result ${active ? 'is-active' : ''}" role="option" aria-selected="${active}" data-action="search-pick" data-index="${index}">
+        <span class="search-swatch-book" aria-hidden="true">${dots}</span>
+        <span class="search-result-main"><span class="search-result-title">${esc(item.title)}</span><span class="search-result-meta">${esc(item.meta)}</span></span>
+        <span class="search-kind">BOOK</span>
+      </button>`;
+    }
+    if (item.kind === 'project') {
+      return `<button type="button" class="search-result ${active ? 'is-active' : ''}" role="option" aria-selected="${active}" data-action="search-pick" data-index="${index}">
+        <span class="search-swatch" style="background:${rgba(safeHex(item.color, '#8a94a4', true), 0.8)}" aria-hidden="true"></span>
+        <span class="search-result-main"><span class="search-result-title">${esc(item.title)}</span><span class="search-result-meta">${esc(item.meta)}</span></span>
+        <span class="search-kind">TAB</span>
+      </button>`;
+    }
+    return `<button type="button" class="search-result ${active ? 'is-active' : ''}" role="option" aria-selected="${active}" data-action="search-pick" data-index="${index}">
+      <span class="search-swatch" style="background:${rgba(safeHex(item.color, '#8a94a4', true), 0.8)}" aria-hidden="true"></span>
+      <span class="search-result-main"><span class="search-result-title ${item.done ? 'is-done' : ''}">${item.done ? '<span class="search-done-mark" aria-hidden="true">✓</span>' : ''}${esc(item.value)}</span><span class="search-result-meta">${esc(item.projectName)} · ${esc(item.colName)} · ${esc(item.dateText)}${item.done ? ' · DONE' : ''}</span></span>
+      <span class="search-kind">TASK</span>
+    </button>`;
+  }
+
+  function updateSearchResults() {
+    const box = $('#search-results');
+    if (!box || !searchState) return;
+    searchState.items = computeSearchResults();
+    if (!searchState.items.length) searchState.active = 0;
+    else searchState.active = clamp(Number(searchState.active) || 0, 0, searchState.items.length - 1);
+    if (!searchState.items.length) {
+      const q = searchState.query.trim();
+      const noun = searchState.scope === 'books' ? 'books' : 'projects or tasks';
+      box.innerHTML = `<div class="search-empty">No ${noun} match “${esc(q)}”.</div>`;
+      return;
+    }
+    box.innerHTML = searchState.items.map((item, i) => searchResultHTML(item, i)).join('');
+  }
+
+  function updateSearchQuery(value) {
+    if (!searchState) return;
+    searchState.query = String(value || '');
+    searchState.active = 0;
+    updateSearchResults();
+    const box = $('#search-results');
+    if (box) box.scrollTop = 0;
+  }
+
+  function moveSearchActive(delta) {
+    if (!searchState || !searchState.items.length) return;
+    const n = searchState.items.length;
+    searchState.active = (searchState.active + delta + n) % n;
+    $$('#search-results .search-result').forEach((el, i) => {
+      const on = i === searchState.active;
+      el.classList.toggle('is-active', on);
+      el.setAttribute('aria-selected', String(on));
+      if (on) el.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function pickSearchResult(index) {
+    if (!searchState) return;
+    const item = searchState.items[Number(index) || 0];
+    if (!item) return;
+    const scope = searchState.scope;
+    if (scope === 'books' || item.kind === 'book') {
+      closeModal();
+      openBook(item.bookId);
+      return;
+    }
+    closeModal();
+    if (item.kind === 'project') {
+      state.ui.selectedCell = null;
+      if (state.ui.activeProjectId === item.projectId) {
+        const p = activeProject();
+        if (p) renderEditor({ resetScroll: true });
+      } else {
+        setActiveProject(item.projectId);
+      }
+      return;
+    }
+    if (item.kind === 'task') {
+      if (state.ui.activeProjectId !== item.projectId) {
+        setActiveProject(item.projectId);
+      } else {
+        closePopover({ runCancel: false });
+        closeTabMenu();
+      }
+      const p = activeProject();
+      if (!p || p.id !== item.projectId) return;
+      const row = getRow(p, item.rowId);
+      const col = getColumn(p, item.colId);
+      if (!row || !col) return;
+      selectCell('work', item.rowId, item.colId, { scroll: true });
+      highlightWorkFromEditor(item.rowId, item.colId, { scrollBar: true });
+    }
+  }
+
+  /* ======================================================================
      ACTION HANDLERS
      ====================================================================== */
 
@@ -5151,6 +5627,15 @@
     switch (action) {
       case 'auth-google':
         handleGoogleSignIn();
+        break;
+      case 'toggle-theme':
+        toggleTheme();
+        break;
+      case 'open-search':
+        openSearchMenu();
+        break;
+      case 'search-pick':
+        pickSearchResult(Number(el.dataset.index));
         break;
       case 'logout':
         doLogout();
@@ -5560,6 +6045,13 @@
         return;
       }
 
+      // Editor grid: clicking any cell selects it. Editing starts with Enter or double-click.
+      const editorCell = t.closest('#editor-scroll .e-cell');
+      if (editorCell && state.screen === 'app' && state.activeBook) {
+        handleEditorCellPointer(editorCell);
+        return;
+      }
+
       if (!t.closest('#tab-menu-wrap')) closeTabMenu();
 
       const tab = t.closest('.tab');
@@ -5590,14 +6082,38 @@
       }
     });
 
-    // ---- Double-click delegation: rename tabs ----
+    // ---- Double-click delegation: rename tabs, open date pickers and start cell editing ----
     document.addEventListener('dblclick', (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
       const tabName = t.closest('.tab-name');
       if (tabName) {
         beginTabRename(tabName.dataset.projectId);
+        return;
       }
+      const cellEl = t.closest('#editor-scroll .e-cell');
+      if (!cellEl || state.screen !== 'app' || !state.activeBook) return;
+      if (t.closest('button[data-action]')) return; // menus, conflict badge, row delete, add-column rail
+      if (cellEl.classList.contains('work-cell')) {
+        if (t.closest('.cell-tools') || cellEl.classList.contains('is-editing')) return;
+        enterWorkCellEdit(cellEl);
+        return;
+      }
+      if (cellEl.classList.contains('date-cell') || cellEl.classList.contains('ends-cell')) {
+        const kind = cellEl.classList.contains('date-cell') ? 'date' : 'ends';
+        const colId = kind === 'ends' ? cellEl.dataset.colId || '' : '';
+        const prev = state.ui.selectedCell;
+        const wasSelected = !!prev && prev.kind === kind && prev.rowId === cellEl.dataset.rowId && (prev.colId || '') === colId;
+        if (!wasSelected) selectCell(kind, cellEl.dataset.rowId, colId);
+        const alreadyOpen = !!popover && popover.type === 'datepicker' && popover.rowId === cellEl.dataset.rowId && (popover.endColId || '') === colId;
+        if (!alreadyOpen) editSelectedCell();
+      }
+    });
+
+    // Leaving a work input ends edit mode (the change event commits the typed value).
+    document.addEventListener('focusout', (e) => {
+      const t = e.target;
+      if (t instanceof Element && t.matches('[data-work-input]')) exitWorkCellEdit(t);
     });
 
     // ---- Input / change ----
@@ -5613,6 +6129,10 @@
     document.addEventListener('input', (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
+      if (t.matches('#search-input')) {
+        updateSearchQuery(t.value);
+        return;
+      }
       if (t.matches('[data-work-input]')) {
         handleWorkInput(e);
         return;
@@ -5669,7 +6189,51 @@
       const t = e.target;
       if (!(t instanceof Element)) return;
 
+      // ---- Global search shortcut: Ctrl+K (Cmd+K on macOS) ----
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        if (state.user && (state.screen === 'books' || state.screen === 'app')) {
+          e.preventDefault();
+          const modalRoot = $('#modal-root');
+          if (modalKind === 'search' && modalRoot && !modalRoot.hidden) {
+            const inp = $('#search-input');
+            if (inp) {
+              inp.focus();
+              inp.select();
+            }
+          } else if (!modalRoot || modalRoot.hidden) {
+            openSearchMenu();
+          }
+          return;
+        }
+      }
+
+      // ---- Search menu keyboard navigation ----
+      if (modalKind === 'search' && $('#modal-root') && !$('#modal-root').hidden) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          moveSearchActive(e.key === 'ArrowDown' ? 1 : -1);
+          return;
+        }
+        if (e.key === 'Enter' && t.matches('#search-input')) {
+          e.preventDefault();
+          if (searchState) pickSearchResult(searchState.active || 0);
+          return;
+        }
+      }
+
+      // ---- Share dialog: Space or Enter accepts the typed email/ID, ready for the next one ----
+      if (t.matches('#share-add-id') && (e.key === ' ' || e.key === 'Enter')) {
+        e.preventDefault();
+        handleShareAddSubmit();
+        return;
+      }
+
       if (e.key === 'Escape') {
+        if (t.matches('[data-work-input]') && t.closest('.work-cell.is-editing')) {
+          t.blur();
+          e.preventDefault();
+          return;
+        }
         if (popover) {
           closePopover();
           e.preventDefault();
@@ -5696,6 +6260,11 @@
           e.preventDefault();
           return;
         }
+        if (state.ui.selectedCell && state.screen === 'app' && !t.matches('input, textarea, select')) {
+          clearCellSelection();
+          e.preventDefault();
+          return;
+        }
         if (tipState.target) {
           hideTooltip();
           e.preventDefault();
@@ -5703,10 +6272,47 @@
         }
       }
 
+      // Enter while typing in a task input commits the value and moves selection to the cell below.
       if (e.key === 'Enter' && t.matches('[data-work-input]')) {
-        t.blur();
         e.preventDefault();
+        const rowId = t.dataset.rowId;
+        const colId = t.dataset.colId;
+        t.blur();
+        selectCellBelow(rowId, colId);
         return;
+      }
+
+      // ---- Editor keyboard navigation + Enter to edit when a cell is selected ----
+      if (
+        state.screen === 'app' &&
+        state.activeBook &&
+        $('#modal-root') &&
+        $('#modal-root').hidden &&
+        !popover &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const typing = t.matches('input, textarea, select, [contenteditable="true"]');
+        const ae = document.activeElement;
+        const inEditor = !ae || ae === document.body || (ae instanceof Element && !!ae.closest('#editor-scroll'));
+        if (!typing && inEditor) {
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            if (state.ui.selectedCell && navigateCellSelection(e.key.slice(5).toLowerCase())) {
+              e.preventDefault();
+              return;
+            }
+          }
+          if (e.key === 'Enter') {
+            const interactive = t.closest('button, a, input, select, textarea, [contenteditable="true"]');
+            const allowedTrigger = !!interactive && interactive.matches('.date-trigger, .ends-trigger');
+            if (state.ui.selectedCell && (!interactive || allowedTrigger)) {
+              e.preventDefault();
+              editSelectedCell();
+              return;
+            }
+          }
+        }
       }
 
       if ((e.key === 'Enter' || e.key === ' ') && t.matches('.book-card')) {
@@ -5935,6 +6541,8 @@
     setupSplitter();
     setupEditorColumnResize();
     setupGanttResize();
+    refreshThemeUi();
+    window.addEventListener('spt-theme-change', refreshThemeUi);
     BACKEND = await detectBackend();
     applyBackendUi();
     switchAuthTab('login');
