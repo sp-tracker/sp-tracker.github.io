@@ -1054,6 +1054,51 @@ svg {
   background: var(--tab-color);
 }
 
+.tab.is-resized {
+  min-width: 96px;
+  max-width: 480px;
+}
+
+.tab-resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  z-index: 6;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.tab-resize::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 3px;
+  bottom: 5px;
+  width: 1px;
+  background: transparent;
+}
+
+.tab-resize:hover::after,
+.tab-resize.is-dragging::after {
+  background: var(--ink-2);
+}
+
+body.is-resizing-tab,
+body.is-resizing-tab * {
+  cursor: col-resize !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.is-selecting-range,
+body.is-selecting-range * {
+  cursor: cell !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .tab-swatch {
   flex: 0 0 auto;
   width: 6px;
@@ -5530,7 +5575,8 @@ body.is-readonly .tab-menu-btn {
   pointer-events: none;
 }
 
-body.is-readonly .col-resize-handle {
+body.is-readonly .col-resize-handle,
+body.is-readonly .tab-resize {
   display: none;
 }
 
@@ -6629,6 +6675,22 @@ html[data-theme="light"] .auth-theme-toggle {
 
 .work-cell.is-selected {
   box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+/* Dragged rectangular range (Excel-style): every cell except the active anchor gets a tint. */
+.e-cell.is-range-selected:not(.is-selected)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: rgba(210, 214, 221, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(210, 214, 221, 0.3);
+  pointer-events: none;
+}
+
+html[data-theme="light"] .e-cell.is-range-selected:not(.is-selected)::after {
+  background: rgba(23, 28, 36, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(23, 28, 36, 0.28);
 }
 
 .work-cell.is-editing {

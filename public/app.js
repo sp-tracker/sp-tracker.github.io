@@ -38,6 +38,8 @@
   const GANTT_ZOOM_MAX = 3;
   const EDITOR_ZOOM_MIN = 0.1;
   const EDITOR_ZOOM_MAX = 2.5;
+  const TAB_MIN_W = 96;
+  const TAB_MAX_W = 480;
   const MAX_EVENT_DAYS = 3660;
   const DARK_BASE = '#0b0c0f';
   const DARK_SURFACE = '#111316';
@@ -236,6 +238,8 @@
       { keys: ['Alt', 'M'], desc: 'Open the selected task cell’s three-dot event menu' },
       { keys: ['Alt', 'A'], desc: 'Open the Ancestor Manager for the selected task cell' },
       { keys: ['Ctrl', 'K'], desc: 'Search books, projects and tasks (⌘K on macOS)' },
+      { keys: ['Ctrl', 'C'], desc: 'Copy the dragged cell range (⌘C on macOS)' },
+      { keys: ['Ctrl', 'V'], desc: 'Paste copied cells at the selected cell (⌘V on macOS)' },
       { keys: ['↑', '↓', '←', '→'], join: 'space', desc: 'Move the selected cell' },
       { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or close the cell menu / ancestor manager' },
       { keys: ['Esc'], desc: 'Close a menu or dialog, or clear the selected cell' },
@@ -307,6 +311,7 @@
       ganttSelected: [],
       mapScale: 1,
       bottomView: 'gantt',
+      rangeSelection: null,
       splitFrac: frac,
       splitTop: 0,
       dragging: false,
@@ -330,6 +335,11 @@
   let resizeRaf = null;
   let colResizeDrag = null;
   let ganttResizeDrag = null;
+  let tabResizeDrag = null;
+  let rangeDrag = null;
+  let rangeDragSuppressClick = false;
+  let rangeDragSuppressTimer = null;
+  let cellClipboard = null;
 
   let popover = null;
   let popoverDrag = null;
@@ -740,6 +750,7 @@
 
   function selectCell(kind, rowId, colId = '', { scroll = false } = {}) {
     if (!rowId) return null;
+    clearRangeSelection();
     state.ui.selectedCell = { kind, rowId, colId: colId || '' };
     for (const el of $$('#editor-scroll .e-cell.is-selected')) el.classList.remove('is-selected');
     const el = cellElForRef(state.ui.selectedCell);
@@ -772,7 +783,375 @@
   function clearCellSelection() {
     state.ui.selectedCell = null;
     for (const el of $$('#editor-scroll .e-cell.is-selected')) el.classList.remove('is-selected');
+    clearRangeSelection();
     clearLocatedCellHighlight();
+  }
+
+  /* ---- Excel-style cell range selection + copy / paste ---- */
+
+  function clearRangeSelection() {
+    state.ui.rangeSelection = null;
+    for (const el of $$('#editor-scroll .e-cell.is-range-selected')) el.classList.remove('is-range-selected');
+  }
+
+  // Visual editor grid columns: 0 = DATE, then for each task column i:
+  // 1 + 2*i = TASK column, 2 + 2*i = its ENDS column.
+  function gridColumnAt(project, gc) {
+    if (!project || !Number.isInteger(gc) || gc < 0) return null;
+    if (gc === 0) return { kind: 'date', colId: '', colIndex: -1 };
+    const ci = Math.floor((gc - 1) / 2);
+    const col = project.columns?.[ci];
+    if (!col) return null;
+    return { kind: gc % 2 === 1 ? 'work' : 'ends', colId: col.id, colIndex: ci };
+  }
+
+  function cellVisualCol(project, kind, colId = '') {
+    if (kind === 'date') return 0;
+    const ci = project?.columns?.findIndex((c) => c.id === colId) ?? -1;
+    if (ci < 0) return -1;
+    return kind === 'ends' ? 2 + 2 * ci : 1 + 2 * ci;
+  }
+
+  function refForEditorCell(cellEl) {
+    const rowId = cellEl?.dataset?.rowId || '';
+    if (!rowId) return null;
+    if (cellEl.classList.contains('date-cell')) return { kind: 'date', rowId, colId: '' };
+    const colId = cellEl.dataset.colId || '';
+    if (!colId) return null;
+    if (cellEl.classList.contains('ends-cell')) return { kind: 'ends', rowId, colId };
+    return { kind: 'work', rowId, colId };
+  }
+
+  function cellGridIndex(project, cellEl) {
+    const ref = refForEditorCell(cellEl);
+    if (!project || !ref) return null;
+    const ri = project.rows.findIndex((r) => r.id === ref.rowId);
+    if (ri < 0) return null;
+    const gc = cellVisualCol(project, ref.kind, ref.colId);
+    if (gc < 0) return null;
+    return { ri, gc };
+  }
+
+  function normalizedRangeSelection(project) {
+    const r = state.ui.rangeSelection;
+    if (!r || !project || r.projectId !== project.id) return null;
+    const maxR = project.rows.length - 1;
+    const maxC = 2 * (project.columns?.length || 0);
+    const valid = Number.isInteger(r.r0) && Number.isInteger(r.r1) && Number.isInteger(r.c0) && Number.isInteger(r.c1) &&
+      r.r0 >= 0 && r.c0 >= 0 && r.r1 <= maxR && r.c1 <= maxC && r.r0 <= r.r1 && r.c0 <= r.c1;
+    if (!valid) {
+      state.ui.rangeSelection = null;
+      return null;
+    }
+    return r;
+  }
+
+  function rangeFromSelectedCell(project) {
+    const ref = normalizedCellSelection(project);
+    if (!ref) return null;
+    const ri = project.rows.findIndex((r) => r.id === ref.rowId);
+    const gc = cellVisualCol(project, ref.kind, ref.colId || '');
+    if (ri < 0 || gc < 0) return null;
+    return { projectId: project.id, r0: ri, r1: ri, c0: gc, c1: gc };
+  }
+
+  function applyRangeSelectionDom(project = activeProject()) {
+    const range = normalizedRangeSelection(project);
+    for (const el of $$('#editor-scroll .e-cell[data-row-id]')) {
+      if (el.classList.contains('add-col-cell')) continue;
+      const pos = cellGridIndex(project, el);
+      const on = !!(range && pos && pos.ri >= range.r0 && pos.ri <= range.r1 && pos.gc >= range.c0 && pos.gc <= range.c1);
+      el.classList.toggle('is-range-selected', on);
+    }
+  }
+
+  function buildCellClipboard(project, range) {
+    const width = range.c1 - range.c0 + 1;
+    const height = range.r1 - range.r0 + 1;
+    const cols = [];
+    for (let dc = 0; dc < width; dc += 1) {
+      const spec = gridColumnAt(project, range.c0 + dc);
+      if (!spec) return null;
+      cols.push({ kind: spec.kind, colId: spec.kind === 'date' ? '' : spec.colId });
+    }
+    const rows = [];
+    const workKeys = [];
+    for (let dr = 0; dr < height; dr += 1) {
+      const row = project.rows[range.r0 + dr];
+      if (!row) return null;
+      const cells = {};
+      for (let dc = 0; dc < width; dc += 1) {
+        const spec = cols[dc];
+        if (spec.kind === 'date') {
+          cells[dc] = { kind: 'date', date: isValidDate(row.date) ? row.date : '' };
+        } else if (spec.kind === 'work') {
+          const cell = row.cells?.[spec.colId];
+          const value = typeof cell?.value === 'string' ? cell.value : '';
+          const end = eventEndDate(row.date, cell);
+          cells[dc] = {
+            kind: 'work',
+            value,
+            spanDays: end ? diffDays(row.date, end) + 1 : 0,
+            preds: (cell?.predecessors || []).map((pr) => ({ key: pr.key, anchor: pr.anchor === 'end' ? 'end' : 'start' })),
+          };
+          workKeys.push({ dr, dc, key: workKey(row.id, spec.colId) });
+        } else {
+          const cell = row.cells?.[spec.colId];
+          const end = eventEndDate(row.date, cell);
+          cells[dc] = { kind: 'ends', spanDays: end ? diffDays(row.date, end) + 1 : 0 };
+        }
+      }
+      rows.push({ date: isValidDate(row.date) ? row.date : '', cells });
+    }
+    return {
+      bookId: state.activeBook?.id || '',
+      projectId: project.id,
+      width,
+      height,
+      cols,
+      rows,
+      workKeys,
+    };
+  }
+
+  function copySelectionToClipboard() {
+    const p = activeProject();
+    if (!p) return false;
+    const range = normalizedRangeSelection(p) || rangeFromSelectedCell(p);
+    if (!range) return false;
+    const clip = buildCellClipboard(p, range);
+    if (!clip) return false;
+    cellClipboard = clip;
+    const count = clip.width * clip.height;
+    showToast(`Copied ${count} cell${count === 1 ? '' : 's'} (${clip.width}×${clip.height}). Select a destination cell and press Ctrl+V.`);
+    return true;
+  }
+
+  function pasteEndDateForRow(row, spanDays) {
+    if (!isValidDate(row?.date) || spanDays <= 1) return '';
+    const days = clamp(Math.round(spanDays), 1, MAX_EVENT_DAYS);
+    const end = addDays(row.date, days - 1);
+    return end > row.date ? end : '';
+  }
+
+  function pasteCellClipboard() {
+    const clip = cellClipboard;
+    if (!clip) return false;
+    if (!ensureCanEdit()) return false;
+    const p = activeProject();
+    if (!p) return false;
+    const ref = normalizedCellSelection(p);
+    if (!ref) {
+      showToast('Select a destination cell, then press Ctrl+V.');
+      return false;
+    }
+    const anchorRi = p.rows.findIndex((r) => r.id === ref.rowId);
+    const anchorGc = cellVisualCol(p, ref.kind, ref.colId || '');
+    if (anchorRi < 0 || anchorGc < 0) return false;
+
+    const at = nowIso();
+    const user = state.user;
+    const height = clip.height;
+    const width = clip.width;
+    let changed = false;
+
+    // Expand the destination grid when the copied block runs past its rows or columns.
+    const maxGcNeeded = anchorGc + width - 1;
+    let columnsAdded = false;
+    while (2 * p.columns.length < maxGcNeeded) {
+      const used = p.columns.map((c) => c.color);
+      const hex = nextUnusedColor(used, COLUMN_ORDER);
+      p.columns.push(createColumn(`TASK ${p.columns.length + 1}`, hex, user, at));
+      columnsAdded = true;
+    }
+    if (columnsAdded) {
+      renumberProjectColumns(p);
+      changed = true;
+    }
+    while (p.rows.length < anchorRi + height) {
+      p.rows.push(createRow(user, '', at));
+      changed = true;
+    }
+
+    const targetRows = [];
+    const rowEmptyBefore = [];
+    for (let dr = 0; dr < height; dr += 1) {
+      const row = p.rows[anchorRi + dr];
+      targetRows.push(row);
+      const hasNamed = p.columns.some((c) => String(row.cells?.[c.id]?.value || '').trim().length > 0);
+      rowEmptyBefore.push(!hasNamed && !isValidDate(row.date));
+    }
+
+    const dateOffset = clip.cols.findIndex((c) => c.kind === 'date');
+    const dateAligned = dateOffset >= 0 && gridColumnAt(p, anchorGc + dateOffset)?.kind === 'date';
+
+    // Resolve destination row dates first so pasted multi-day spans use the final row date.
+    for (let dr = 0; dr < height; dr += 1) {
+      const row = targetRows[dr];
+      const snap = clip.rows[dr];
+      let nextDate = row.date;
+      if (dateAligned) nextDate = isValidDate(snap.date) ? snap.date : '';
+      else if (rowEmptyBefore[dr] && isValidDate(snap.date)) nextDate = snap.date;
+      if (nextDate === row.date) continue;
+      const oldDate = isValidDate(row.date) ? row.date : '';
+      row.date = nextDate;
+      touchAudit(row, user, at);
+      changed = true;
+      for (const c of Object.values(row.cells || {})) {
+        if (!c || !c.endDate) continue;
+        if (!nextDate) {
+          c.endDate = '';
+          continue;
+        }
+        const span = oldDate ? diffDays(oldDate, c.endDate) + 1 : diffDays(nextDate, c.endDate) + 1;
+        const days = clamp(span, 1, MAX_EVENT_DAYS);
+        const shifted = addDays(nextDate, days - 1);
+        c.endDate = shifted > nextDate ? shifted : '';
+      }
+    }
+
+    // Map ancestor links between copied cells onto their new destinations.
+    const keyMap = new Map();
+    for (const wk of clip.workKeys) {
+      const row = targetRows[wk.dr];
+      const spec = gridColumnAt(p, anchorGc + wk.dc);
+      if (row && spec?.kind === 'work') keyMap.set(wk.key, workKey(row.id, spec.colId));
+    }
+    const sameProject = clip.bookId === (state.activeBook?.id || '') && clip.projectId === p.id;
+    const remapKey = (key) => {
+      if (keyMap.has(key)) return keyMap.get(key);
+      if (!sameProject) return '';
+      const parsed = parseWorkKey(key);
+      if (!parsed.rowId || !parsed.colId) return '';
+      const sourceRow = getRow(p, parsed.rowId);
+      const cell = sourceRow?.cells?.[parsed.colId];
+      if (!getColumn(p, parsed.colId) || !cell || !String(cell.value || '').trim()) return '';
+      return key;
+    };
+
+    for (let dr = 0; dr < height; dr += 1) {
+      const row = targetRows[dr];
+      const snap = clip.rows[dr];
+      for (let dc = 0; dc < width; dc += 1) {
+        const src = snap.cells[dc];
+        if (!src || src.kind === 'date') continue;
+        const spec = gridColumnAt(p, anchorGc + dc);
+        if (!spec || spec.kind !== src.kind) continue;
+        const col = getColumn(p, spec.colId);
+        if (!col) continue;
+
+        if (spec.kind === 'ends') {
+          const cell = row.cells?.[col.id];
+          if (!cell || !String(cell.value || '').trim()) continue;
+          const newEnd = pasteEndDateForRow(row, src.spanDays);
+          if ((cell.endDate || '') === newEnd) continue;
+          cell.endDate = newEnd;
+          touchAudit(cell, user, at);
+          pushHistory(cell, 'ends', newEnd ? `End date set to ${fmtDateShort(newEnd)} by paste.` : 'End date cleared by paste.', user, at);
+          changed = true;
+          continue;
+        }
+
+        const targetCell = row.cells?.[col.id];
+        const newValue = src.value;
+        if (!newValue.trim()) {
+          // Pasting an empty cell clears the destination, like a spreadsheet.
+          if (!targetCell) continue;
+          const oldVal = String(targetCell.value || '').trim();
+          const hadData = oldVal || targetCell.done || (targetCell.predecessors || []).length || targetCell.endDate;
+          if (!hadData) continue;
+          if (oldVal) cleanupCellLinks(p, row, col, targetCell, user, at);
+          pushHistory(targetCell, 'cleared', oldVal ? `Cleared by paste (was “${truncate(oldVal, 40)}”).` : 'Cleared by paste.', user, at);
+          targetCell.value = '';
+          targetCell.endDate = '';
+          targetCell.predecessors = [];
+          targetCell.done = false;
+          targetCell.doneAt = '';
+          targetCell.doneBy = '';
+          targetCell.doneByUsername = '';
+          touchAudit(targetCell, user, at);
+          changed = true;
+          continue;
+        }
+
+        const cell = ensureCell(row, col.id);
+        const oldVal = String(cell.value || '');
+        const oldEnd = cell.endDate || '';
+        const oldPredSig = JSON.stringify((cell.predecessors || []).map((pr) => ({ k: pr.key, a: pr.anchor === 'end' ? 'end' : 'start' })));
+        const newEnd = pasteEndDateForRow(row, src.spanDays);
+        const newPreds = [];
+        const seen = new Set();
+        const selfKey = workKey(row.id, col.id);
+        for (const pr of src.preds || []) {
+          const tk = remapKey(pr.key);
+          if (!tk || tk === selfKey || seen.has(tk)) continue;
+          seen.add(tk);
+          newPreds.push({
+            key: tk,
+            anchor: pr.anchor === 'end' ? 'end' : 'start',
+            addedAt: at,
+            addedBy: user.id,
+            addedByUsername: user.username,
+          });
+        }
+        const newPredSig = JSON.stringify(newPreds.map((pr) => ({ k: pr.key, a: pr.anchor })));
+        const valueChanged = oldVal !== newValue;
+        const endChanged = oldEnd !== newEnd;
+        const predsChanged = oldPredSig !== newPredSig;
+        const doneWas = cell.done === true;
+        if (!valueChanged && !endChanged && !predsChanged && !doneWas) continue;
+
+        ensureCreated(cell, user, at);
+        cell.value = newValue;
+        cell.endDate = newEnd;
+        cell.done = false;
+        cell.doneAt = '';
+        cell.doneBy = '';
+        cell.doneByUsername = '';
+        cell.predecessors = newPreds;
+        touchAudit(cell, user, at);
+        let action = 'updated';
+        let detail = 'Updated by paste.';
+        if (!oldVal.trim()) {
+          action = 'created';
+          detail = `Pasted event “${truncate(newValue.trim(), 48)}”.`;
+        } else if (valueChanged) {
+          action = 'renamed';
+          detail = `Pasted “${truncate(newValue.trim(), 40)}” over “${truncate(oldVal.trim(), 40)}”.`;
+        } else if (endChanged) {
+          action = 'ends';
+          detail = newEnd ? `End date set to ${fmtDateShort(newEnd)} by paste.` : 'End date cleared by paste.';
+        } else if (predsChanged) {
+          action = 'updated';
+          detail = 'Ancestors updated by paste.';
+        } else if (doneWas) {
+          action = 'reopened';
+          detail = 'Reopened by paste.';
+        }
+        pushHistory(cell, action, detail, user, at);
+        changed = true;
+      }
+    }
+
+    state.ui.rangeSelection = {
+      projectId: p.id,
+      r0: anchorRi,
+      r1: Math.min(p.rows.length - 1, anchorRi + height - 1),
+      c0: anchorGc,
+      c1: Math.min(2 * p.columns.length, anchorGc + width - 1),
+    };
+    state.ui.selectedCell = { kind: ref.kind, rowId: ref.rowId, colId: ref.colId || '' };
+    closePopover({ runCancel: false });
+    closeTabMenu();
+    hideTooltip();
+    renderEditor({ resetScroll: false });
+    renderGantt({ preserveScroll: true });
+    if (ref.kind === 'work') highlightWorkFromEditor(ref.rowId, ref.colId, { scrollBar: true });
+    else clearLocatedCellHighlight();
+    if (changed) markDirty();
+    const count = width * height;
+    showToast(changed ? `Pasted ${count} cell${count === 1 ? '' : 's'} (${width}×${height}).` : 'Clipboard pasted — no changes.');
+    return true;
   }
 
   function cellOrderForProject(project) {
@@ -1150,6 +1529,7 @@
       color,
       dateWidth: 124,
       endsWidth: 88,
+      tabWidth: 0,
       ...makeAuditWith(state.user, at),
       history: [createHistoryEntry('created', `Project “${name}” created with ${columnCount} task columns and ${rowCount} empty rows.`, state.user, at)],
       columns,
@@ -1168,6 +1548,7 @@
         color: safeHex(base.color, TAB_ORDER[pi % TAB_ORDER.length], true),
         dateWidth: clamp(Number(base.dateWidth) || 124, 100, 320),
         endsWidth: clamp(Number(base.endsWidth) || 88, 78, 98),
+        tabWidth: Number(base.tabWidth) > 0 ? clamp(Math.round(Number(base.tabWidth)), TAB_MIN_W, TAB_MAX_W) : 0,
         createdAt: base.createdAt || at,
         createdBy: base.createdBy || user?.id || '',
         createdByUsername: base.createdByUsername || user?.username || '',
@@ -3506,11 +3887,15 @@
         : `\n\nLAST EDITED ${fmtDateTime(p.updatedAt)}\nBy ${p.updatedByUsername || 'unknown'} · ID ${fmtUserRef(p.updatedBy || 'unknown')}`;
       const renameTip = isReadOnly() ? '' : '\n\nDouble-click the name to rename.';
       const tabTip = `PROJECT TAB\nCreated ${fmtDateTime(p.createdAt)}\nBy ${p.createdByUsername || 'unknown'} · ID ${fmtUserRef(p.createdBy || 'unknown')}${lastEdit}${renameTip}`;
-      return `<div class="tab ${active ? 'is-active' : ''}" role="tab" aria-selected="${active}" data-project-id="${escAttr(p.id)}" data-tip="${escAttr(tabTip)}" style="--tab-color:${hex};--tab-bg:${bg};--tab-bg-hover:${bgHover};--tab-bg-active:${bgActive};--tab-swatch:${rgba(hex, 0.82)}">
+      const tabW = Number(p.tabWidth);
+      const tabResized = Number.isFinite(tabW) && tabW > 0;
+      const tabWidthStyle = tabResized ? `width:${Math.round(clamp(tabW, TAB_MIN_W, TAB_MAX_W))}px;` : '';
+      return `<div class="tab ${active ? 'is-active' : ''} ${tabResized ? 'is-resized' : ''}" role="tab" aria-selected="${active}" data-project-id="${escAttr(p.id)}" data-tip="${escAttr(tabTip)}" style="--tab-color:${hex};--tab-bg:${bg};--tab-bg-hover:${bgHover};--tab-bg-active:${bgActive};--tab-swatch:${rgba(hex, 0.82)};${tabWidthStyle}">
         <span class="tab-swatch" aria-hidden="true"></span>
         <span class="tab-name" data-tab-name data-project-id="${escAttr(p.id)}">${esc(p.name)}</span>
         <button type="button" class="tab-menu-btn" data-action="tab-menu-open" data-pop-trigger data-project-id="${escAttr(p.id)}" data-tip="TAB MENU&#10;Change color, view history, remove project." aria-label="Tab menu for ${escAttr(p.name)}">${dotsIconSvg()}</button>
         <button type="button" class="tab-close" data-action="tab-close" data-project-id="${escAttr(p.id)}" aria-label="Remove project ${escAttr(p.name)}" data-tip="REMOVE PROJECT TAB&#10;Opens a warning and the removal log.">×</button>
+        <span class="tab-resize" data-tab-resize="${escAttr(p.id)}" role="separator" aria-orientation="vertical" aria-label="Resize tab ${escAttr(p.name)}" data-tip="RESIZE TAB&#10;Drag left or right to resize this project tab. Double-click to reset."></span>
       </div>`;
     }).join('');
     const logCount = (book.state.removalLog || []).length;
@@ -3593,6 +3978,7 @@
     if (state.ui.ganttSelected.length <= 1) state.ui.ganttSelected = [];
     state.ui.locatedWork = null;
     state.ui.selectedCell = null;
+    clearRangeSelection();
     closePopover();
     closeTabMenu();
     closeMobileSheets();
@@ -3920,6 +4306,7 @@
 
     if (!p) {
       state.ui.selectedCell = null;
+      clearRangeSelection();
       scroll.innerHTML = `<div class="empty-state"><h3>NO PROJECTS IN THIS BOOK.</h3><p>Add a project tab to start its editor. Each project gets its own task columns, dates and ancestor links.</p><button type="button" class="btn btn-solid" data-action="add-project"><span aria-hidden="true">+</span> NEW PROJECT TAB</button></div>`;
       renderEditorControls();
       syncEditorZoomUI();
@@ -3950,6 +4337,8 @@
     const ro = isReadOnly();
     const roAttr = ro ? ' disabled' : '';
     const sel = normalizedCellSelection(project);
+    const range = normalizedRangeSelection(project);
+    const inRangeAt = (ri, gc) => !!(range && ri >= range.r0 && ri <= range.r1 && gc >= range.c0 && gc <= range.c1);
 
     let html = `<div class="editor-sheet" role="grid" aria-label="${escAttr(project.name)} schedule editor" style="grid-template-columns:${template}">`;
 
@@ -3980,7 +4369,8 @@
       const dowInitial = hasDate ? weekdayShort(row.date) : '·';
       const dateText = hasDate ? fmtDateShort(row.date) : 'Pick date';
       const dateSelected = sel && sel.kind === 'date' && sel.rowId === row.id;
-      html += `<div class="e-cell date-cell ${dateSelected ? 'is-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-tip="${escAttr(rowTip)}">
+      const dateInRange = inRangeAt(ri, 0);
+      html += `<div class="e-cell date-cell ${dateSelected ? 'is-selected' : ''} ${dateInRange ? 'is-range-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-tip="${escAttr(rowTip)}">
         <button type="button" class="date-trigger ${hasDate ? '' : 'is-empty'}" data-date-trigger data-pop-trigger data-row-id="${escAttr(row.id)}" aria-label="Row ${ri + 1} date: ${hasDate ? escAttr(`${dateText} (${weekdayShort(row.date)})`) : 'not set'}. ${ro ? 'View only' : 'Press Enter or double-click to open the calendar'}"><span class="date-value">${esc(dateText)}</span><span class="date-dow" aria-hidden="true">${esc(dowInitial)}</span></button>
         <button type="button" class="row-del" data-action="row-delete" data-row-id="${escAttr(row.id)}" data-tip="DELETE ROW&#10;Removes this date and all task cells in the row." aria-label="Delete row ${ri + 1}"${roAttr}>×</button>
       </div>`;
@@ -3996,16 +4386,18 @@
         const isLocated = located && located.projectId === project.id && located.rowId === row.id && located.colId === col.id;
         const isDone = cell?.done === true && !!trimmed;
         const workSelected = sel && sel.kind === 'work' && sel.rowId === row.id && sel.colId === col.id;
+        const workInRange = inRangeAt(ri, 1 + 2 * ci);
         const label = `${col.name}, row ${ri + 1}: ${trimmed || 'empty'}${isDone ? ' — done' : ''}`;
-        html += `<div class="e-cell work-cell ${trimmed ? 'has-value' : ''} ${isDone ? 'is-done' : ''} ${list.length ? 'has-conflict' : ''} ${isLocated ? 'is-located' : ''} ${workSelected ? 'is-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${hasTip ? `data-tip="${escAttr(taskCellTip(project, row.id, col.id, cell))}"` : ''} style="--cell-bg:${rgba(hex, trimmed ? 0.105 : 0.035)};--cell-color:${hex}">
+        html += `<div class="e-cell work-cell ${trimmed ? 'has-value' : ''} ${isDone ? 'is-done' : ''} ${list.length ? 'has-conflict' : ''} ${isLocated ? 'is-located' : ''} ${workSelected ? 'is-selected' : ''} ${workInRange ? 'is-range-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" ${hasTip ? `data-tip="${escAttr(taskCellTip(project, row.id, col.id, cell))}"` : ''} style="--cell-bg:${rgba(hex, trimmed ? 0.105 : 0.035)};--cell-color:${hex}">
           ${isDone ? doneFlagHTML() : ''}
           <input class="work-input" type="text" data-work-input data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" value="${escAttr(value)}" maxlength="80" autocomplete="off" spellcheck="true" placeholder="" aria-label="${escAttr(label)}" readonly aria-readonly="${ro ? 'true' : 'false'}" tabindex="-1">
           <div class="cell-tools">${conflictBtnHTML(list, row.date)}${menuBtnHTML(row.id, col.id, `${col.name} · ${trimmed ? `“${truncate(trimmed, 34)}”` : 'empty'}`)}</div>
         </div>`;
         const ends = endsState(row, cell);
         const endsSelected = sel && sel.kind === 'ends' && sel.rowId === row.id && sel.colId === col.id;
+        const endsInRange = inRangeAt(ri, 2 + 2 * ci);
         const endsLocked = ends.disabled || ro;
-        html += `<div class="e-cell ends-cell ${ends.endDate ? 'has-end' : ''} ${endsSelected ? 'is-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" data-tip="${escAttr(ends.tip)}">
+        html += `<div class="e-cell ends-cell ${ends.endDate ? 'has-end' : ''} ${endsSelected ? 'is-selected' : ''} ${endsInRange ? 'is-range-selected' : ''}" role="gridcell" data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" data-tip="${escAttr(ends.tip)}">
           <button type="button" class="ends-trigger ${ends.endDate ? 'has-end' : 'is-empty'} ${endsLocked ? 'is-locked' : ''}" data-pop-trigger data-row-id="${escAttr(row.id)}" data-col-id="${escAttr(col.id)}" aria-disabled="${endsLocked ? 'true' : 'false'}" aria-label="${escAttr(`Row ${ri + 1} ${col.name} end date: ${ends.endDate ? ends.label : 'same day as start'}`)}">${endsTriggerInnerHTML(ends)}</button>
         </div>`;
       });
@@ -5795,6 +6187,205 @@
     });
   }
 
+  /* ---- Resizable project tabs (top tab bar) ---- */
+
+  function tabWidthCurrent(project, tabEl) {
+    const stored = Number(project?.tabWidth);
+    if (Number.isFinite(stored) && stored > 0) return Math.round(clamp(stored, TAB_MIN_W, TAB_MAX_W));
+    return Math.round(tabEl?.getBoundingClientRect().width || 128);
+  }
+
+  function onTabResizeMove(e) {
+    if (!tabResizeDrag) return;
+    const d = tabResizeDrag;
+    const next = Math.round(clamp(d.startWidth + (e.clientX - d.startX), TAB_MIN_W, TAB_MAX_W));
+    if (next === d.lastWidth) return;
+    d.lastWidth = next;
+    d.changed = true;
+    d.project.tabWidth = next;
+    if (d.tabEl) {
+      d.tabEl.style.width = `${next}px`;
+      d.tabEl.classList.add('is-resized');
+    }
+  }
+
+  function onTabResizeEnd() {
+    if (!tabResizeDrag) return;
+    const d = tabResizeDrag;
+    tabResizeDrag = null;
+    document.body.classList.remove('is-resizing-tab');
+    window.removeEventListener('pointermove', onTabResizeMove);
+    window.removeEventListener('pointerup', onTabResizeEnd);
+    window.removeEventListener('pointercancel', onTabResizeEnd);
+    if (d.handle) d.handle.classList.remove('is-dragging');
+    if (d.changed) markDirty();
+  }
+
+  function setupTabResize() {
+    const bar = $('#tabbar');
+    if (!bar) return;
+    bar.addEventListener('pointerdown', (e) => {
+      const handle = e.target instanceof Element ? e.target.closest('[data-tab-resize]') : null;
+      if (!handle) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!ensureCanEdit()) return;
+      const project = getProject(handle.dataset.tabResize);
+      const tabEl = handle.closest('.tab');
+      if (!project || !tabEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closePopover({ runCancel: false });
+      hideTooltip();
+      const startWidth = tabWidthCurrent(project, tabEl);
+      tabResizeDrag = {
+        project,
+        tabEl,
+        handle,
+        startX: e.clientX,
+        startWidth,
+        lastWidth: startWidth,
+        changed: false,
+      };
+      handle.classList.add('is-dragging');
+      document.body.classList.add('is-resizing-tab');
+      try {
+        bar.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      window.addEventListener('pointermove', onTabResizeMove);
+      window.addEventListener('pointerup', onTabResizeEnd);
+      window.addEventListener('pointercancel', onTabResizeEnd);
+    });
+    bar.addEventListener('dblclick', (e) => {
+      const handle = e.target instanceof Element ? e.target.closest('[data-tab-resize]') : null;
+      if (!handle) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!ensureCanEdit()) return;
+      const project = getProject(handle.dataset.tabResize);
+      if (!project) return;
+      project.tabWidth = 0;
+      renderTabs();
+      markDirty();
+      showToast('Tab width reset.');
+    });
+  }
+
+  /* ---- Excel-style drag selection inside the editor grid ---- */
+
+  function onRangeDragMove(e) {
+    if (!rangeDrag || e.pointerId !== rangeDrag.pointerId) return;
+    const d = rangeDrag;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return;
+      const project = getProject(d.projectId);
+      if (!project) {
+        onRangeDragEnd(e);
+        return;
+      }
+      d.moved = true;
+      closePopover({ runCancel: false });
+      closeTabMenu();
+      hideTooltip();
+      document.body.classList.add('is-selecting-range');
+      selectCell(d.startRef.kind, d.startRef.rowId, d.startRef.colId, { scroll: false });
+      state.ui.rangeSelection = {
+        projectId: project.id,
+        r0: d.startRi,
+        r1: d.startRi,
+        c0: d.startGc,
+        c1: d.startGc,
+      };
+      applyRangeSelectionDom(project);
+      try {
+        $('#editor-scroll')?.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
+    e.preventDefault();
+    const project = getProject(d.projectId);
+    if (!project) return;
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const cellEl = under && under.closest ? under.closest('#editor-scroll .e-cell[data-row-id]') : null;
+    if (!cellEl || cellEl.classList.contains('add-col-cell')) return;
+    const pos = cellGridIndex(project, cellEl);
+    if (!pos) return;
+    if (pos.ri === d.lastRi && pos.gc === d.lastGc && state.ui.rangeSelection) return;
+    d.lastRi = pos.ri;
+    d.lastGc = pos.gc;
+    state.ui.rangeSelection = {
+      projectId: project.id,
+      r0: Math.min(d.startRi, pos.ri),
+      r1: Math.max(d.startRi, pos.ri),
+      c0: Math.min(d.startGc, pos.gc),
+      c1: Math.max(d.startGc, pos.gc),
+    };
+    applyRangeSelectionDom(project);
+  }
+
+  function onRangeDragEnd(e) {
+    if (!rangeDrag) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== rangeDrag.pointerId) return;
+    const d = rangeDrag;
+    rangeDrag = null;
+    window.removeEventListener('pointermove', onRangeDragMove);
+    window.removeEventListener('pointerup', onRangeDragEnd);
+    window.removeEventListener('pointercancel', onRangeDragEnd);
+    document.body.classList.remove('is-selecting-range');
+    try {
+      $('#editor-scroll')?.releasePointerCapture(d.pointerId);
+    } catch {
+      /* ignore */
+    }
+    if (d.moved) {
+      rangeDragSuppressClick = true;
+      if (rangeDragSuppressTimer) clearTimeout(rangeDragSuppressTimer);
+      rangeDragSuppressTimer = setTimeout(() => {
+        rangeDragSuppressClick = false;
+        rangeDragSuppressTimer = null;
+      }, 300);
+      if (e && e.cancelable) e.preventDefault();
+    }
+  }
+
+  function setupEditorRangeSelection() {
+    const scroll = $('#editor-scroll');
+    if (!scroll) return;
+    scroll.addEventListener('pointerdown', (e) => {
+      if (state.screen !== 'app' || !state.activeBook) return;
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      if (popover && popover.type === 'predadd' && !isReadOnly()) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target) return;
+      if (target.closest('.col-resize-handle, .add-col-cell, .row-del, .cell-tools, .menu-btn, .conflict-btn, .head-add, .add-head, .row-add')) return;
+      const cellEl = target.closest('#editor-scroll .e-cell[data-row-id]');
+      if (!cellEl || cellEl.classList.contains('add-col-cell')) return;
+      if (cellEl.closest('.work-cell.is-editing')) return;
+      const project = activeProject();
+      if (!project) return;
+      const ref = refForEditorCell(cellEl);
+      const pos = cellGridIndex(project, cellEl);
+      if (!ref || !pos) return;
+      rangeDrag = {
+        projectId: project.id,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startRef: ref,
+        startRi: pos.ri,
+        startGc: pos.gc,
+        lastRi: pos.ri,
+        lastGc: pos.gc,
+        moved: false,
+      };
+      window.addEventListener('pointermove', onRangeDragMove);
+      window.addEventListener('pointerup', onRangeDragEnd);
+      window.addEventListener('pointercancel', onRangeDragEnd);
+    });
+  }
+
   function onGanttResizeMove(e) {
     if (!ganttResizeDrag) return;
     const d = ganttResizeDrag;
@@ -7374,6 +7965,18 @@
       const t = e.target;
       if (!(t instanceof Element)) return;
 
+      if (rangeDragSuppressClick) {
+        rangeDragSuppressClick = false;
+        if (rangeDragSuppressTimer) {
+          clearTimeout(rangeDragSuppressTimer);
+          rangeDragSuppressTimer = null;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (t.closest('[data-tab-resize]')) return;
+
       if (t.matches('[data-backdrop]')) {
         closeModal();
         return;
@@ -7606,6 +8209,32 @@
             openSearchMenu();
           }
           return;
+        }
+      }
+
+      // ---- Excel-style copy / paste of the selected cell range ----
+      const modKey = e.ctrlKey || e.metaKey;
+      const clipboardKey = e.code === 'KeyC' ? 'c' : e.code === 'KeyV' ? 'v' : (e.key || '').toLowerCase();
+      if (modKey && !e.altKey && !e.shiftKey && (clipboardKey === 'c' || clipboardKey === 'v')) {
+        if (state.screen === 'app' && state.activeBook && $('#modal-root') && $('#modal-root').hidden) {
+          const passiveWork = t.matches('[data-work-input]') && !t.closest('.work-cell.is-editing');
+          const fieldType = t.matches('input') ? String(t.getAttribute('type') || 'text').toLowerCase() : '';
+          const typingTarget = !passiveWork && (
+            t.matches('textarea, select, [contenteditable="true"]') ||
+            (t.matches('input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color'].includes(fieldType))
+          );
+          if (!typingTarget) {
+            if (clipboardKey === 'c') {
+              if (copySelectionToClipboard()) {
+                e.preventDefault();
+                return;
+              }
+            } else if (cellClipboard) {
+              e.preventDefault();
+              pasteCellClipboard();
+              return;
+            }
+          }
         }
       }
 
@@ -7863,6 +8492,7 @@
     document.addEventListener('pointerdown', (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
+      rangeDragSuppressClick = false;
 
       // Drag the Ancestor Manager panel by its header or target context bar.
       if (popover && popover.type === 'predadd' && !isMobileUi()) {
@@ -7914,7 +8544,12 @@
         return;
       }
       if (tipState.pinned) return;
-      if (document.body.classList.contains('is-resizing-col') || document.body.classList.contains('is-resizing-row')) {
+      if (
+        document.body.classList.contains('is-resizing-col') ||
+        document.body.classList.contains('is-resizing-row') ||
+        document.body.classList.contains('is-resizing-tab') ||
+        document.body.classList.contains('is-selecting-range')
+      ) {
         hideTooltip();
         return;
       }
@@ -8053,6 +8688,8 @@
     setupObservers();
     setupSplitter();
     setupEditorColumnResize();
+    setupEditorRangeSelection();
+    setupTabResize();
     setupGanttResize();
     refreshThemeUi();
     window.addEventListener('spt-theme-change', refreshThemeUi);
