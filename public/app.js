@@ -7700,11 +7700,16 @@
       {
         const el = t;
         const inputType = el.matches('input') ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
-        const typing = el.matches('textarea, select, [contenteditable="true"]') ||
-          (el.matches('input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color'].includes(inputType));
+        // Locating a Gantt/Map bar focuses the selected cell's read-only work input;
+        // that is a passive selection, not edit mode, so shortcuts must still work.
+        const passiveWorkInput = el.matches('[data-work-input]') && !el.closest('.work-cell.is-editing');
+        const typing = !passiveWorkInput && (
+          el.matches('textarea, select, [contenteditable="true"]') ||
+          (el.matches('input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color'].includes(inputType))
+        );
         const letter = e.code && /^Key[A-Z]$/.test(e.code)
           ? e.code.slice(3).toLowerCase()
-          : (e.key && e.key.length === 1 ? e.key.toLowerCase() : '');
+          : (e.keyCode >= 65 && e.keyCode <= 90 ? String.fromCharCode(e.keyCode).toLowerCase() : (e.key && e.key.length === 1 ? e.key.toLowerCase() : ''));
         const shortcutsAllowed =
           !typing &&
           state.screen === 'app' &&
