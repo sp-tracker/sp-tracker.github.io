@@ -133,12 +133,14 @@ Clicking a task cell's `⋮` button (or pressing `Alt+M` for the selected cell) 
 
 ### Map view (Ancestor map)
 
-In the **editor's status bar** — between the project stats on the left and the zoom controls on the right — the **GANTT** and **MAP** tabs switch between the timeline chart and an ancestor/dependency map (on touch/narrow screens, where the status bar is hidden, the same tabs appear inside the editor and bottom-panel control sheets). The Gantt tab is unchanged; the Map tab uses the same project selection as the chart (the active project tab, or the projects chosen in the Gantt `TAB`/`ALL` controls).
+In the **editor's status bar** — between the project stats on the left and the zoom controls on the right — the **GANTT** and **MAP** tabs switch between the timeline chart and an ancestor/dependency map (on touch/narrow screens, where the status bar is hidden, the same tabs appear inside the editor and bottom-panel control sheets). The Gantt tab is unchanged.
 
 - **Rooted rows:** every named event with no ancestors starts its own row. Its followers (events that list it as an ancestor) follow horizontally to the right as colored bars, using column colors for a single project and project-tab colors when two or more projects are shown.
+- **Dates inside the bars:** each bar shows its event date in `dd.mm.yy` format after the task name; multi-day events show the range (`11.01.27 → 13.01.27`), and undated events show `NO DATE`. Dates stay visible while the task name truncates when the bar reaches its maximum width.
 - **Multiple followers:** when an event has several followers they are listed one after another horizontally in its branch, depth-first by date.
 - **Multiple ancestors:** an event with more than one ancestor appears once after each ancestor branch, so shared events repeat along every route that reaches them.
 - **Colors and done state:** bars use the same saturated semi-transparent palette as the editor and Gantt; completed events are hatched, dimmed and struck through.
+- **Map status bar:** the bottom panel keeps a footer status bar in Map view, matching the Gantt one. On the left it has the same `TAB`/`ALL` project view switch and project chips (`+` to add projects) that control which projects appear in the map; on the right it has map zoom controls: editable `ZOOM` percentage, `−` / slider / `+` (1%–300%), `FULL LENGTH` (scales the map so every row fits the panel height), `FULL WIDTH` (scales it so the widest row fits across the panel width), and `100%` reset. Zooming scales bars, dates, text and gaps uniformly.
 - **Linked selection:** clicking/tapping a Map bar selects and scrolls to the matching editor cell (switching project tabs if needed) and highlights **every** on-map occurrence of that event. Selecting a task cell in the editor highlights its Map bars in return. Clicking empty space or pressing `Escape` clears the highlight.
 - **Empty states:** when there are no projects, no projects are selected, or no named tasks exist yet, the Map shows a short hint instead of rows.
 

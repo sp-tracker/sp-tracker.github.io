@@ -305,6 +305,7 @@
       ganttEffectiveScale: 1,
       ganttMode: 'tab',
       ganttSelected: [],
+      mapScale: 1,
       bottomView: 'gantt',
       splitFrac: frac,
       splitTop: 0,
@@ -4568,6 +4569,7 @@
           const value = (cell?.value || '').trim();
           if (!value) return;
           const comp = `${project.id}|${workKey(row.id, col.id)}`;
+          const date = isValidDate(row.date) ? row.date : '';
           const ev = {
             comp,
             project,
@@ -4583,7 +4585,8 @@
             colName: col.name,
             colColor: safeHex(col.color, COLUMN_ORDER[colIndex % COLUMN_ORDER.length], true),
             value,
-            date: isValidDate(row.date) ? row.date : '',
+            date,
+            endDate: date ? eventEndDate(date, cell) : '',
             done: cell?.done === true,
             cell,
             order: events.length,
@@ -4663,43 +4666,163 @@
       return `<div class="gantt-empty"><h3>NO PROJECTS YET.</h3><p>Use the + beside the project tabs to add a project tab. Ancestor chains appear here automatically.</p></div>`;
     }
     if (model.reason === 'no-selection') {
-      return `<div class="gantt-empty"><h3>NO PROJECTS SELECTED.</h3><p>Switch to the Gantt tab, open the + in the view controls, and add one or more projects to this map.</p></div>`;
+      return `<div class="gantt-empty"><h3>NO PROJECTS SELECTED.</h3><p>Open the + in the view controls below and add one or more projects to this map.</p></div>`;
     }
     return `<div class="gantt-empty"><h3>NO EVENTS TO MAP.</h3><p>Add named tasks in the editor. Events with no ancestors start a row, and their dependents follow horizontally.</p></div>`;
   }
 
+  function mapDateLabel(ev) {
+    if (!ev.date) return 'NO DATE';
+    if (ev.endDate && ev.endDate !== ev.date) return `${fmtDateShort(ev.date)} → ${fmtDateShort(ev.endDate)}`;
+    return fmtDateShort(ev.date);
+  }
+
   function mapInnerHTML(model) {
     const located = state.ui.locatedWork;
+    const scale = clamp(Number(state.ui.mapScale) || 1, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX);
+    state.ui.mapScale = scale;
     const barHTML = (comp) => {
       const ev = model.byId.get(comp);
       if (!ev) return '';
       const hex = model.single ? ev.colColor : ev.projectColor;
       const selected = located && located.projectId === ev.projectId && located.rowId === ev.rowId && located.colId === ev.colId;
-      const tip = `ANCESTOR MAP · ${ev.projectName} / ${ev.colName}\n“${truncate(ev.value, 56)}”${ev.date ? `\n${fmtDateShort(ev.date)}` : ''}${ev.done ? ' · ✓ DONE' : ''}\nClick to locate in the editor.`;
-      return `<button type="button" class="map-bar ${selected ? 'is-selected' : ''} ${ev.done ? 'is-done' : ''}" data-action="gantt-locate" data-project-id="${escAttr(ev.projectId)}" data-row-id="${escAttr(ev.rowId)}" data-col-id="${escAttr(ev.colId)}" style="--bar-color:${rgba(hex, 0.74)};--bar-strong:${hex}" data-tip="${escAttr(tip)}" aria-label="Locate ${escAttr(ev.value)} in the editor${ev.done ? ' — done' : ''}"><span class="map-bar-label">${esc(ev.value)}</span></button>`;
+      const dateLabel = mapDateLabel(ev);
+      const tip = `ANCESTOR MAP · ${ev.projectName} / ${ev.colName}\n“${truncate(ev.value, 56)}”\n${dateLabel}${ev.done ? ' · ✓ DONE' : ''}\nClick to locate in the editor.`;
+      return `<button type="button" class="map-bar ${selected ? 'is-selected' : ''} ${ev.done ? 'is-done' : ''} ${ev.date ? '' : 'is-undated'}" data-action="gantt-locate" data-project-id="${escAttr(ev.projectId)}" data-row-id="${escAttr(ev.rowId)}" data-col-id="${escAttr(ev.colId)}" style="--bar-color:${rgba(hex, 0.74)};--bar-strong:${hex}" data-tip="${escAttr(tip)}" aria-label="Locate ${escAttr(ev.value)} in the editor · ${escAttr(dateLabel)}${ev.done ? ' — done' : ''}"><span class="map-bar-label">${esc(ev.value)}</span><span class="map-bar-date">${esc(dateLabel)}</span></button>`;
     };
     const rowsHTML = model.rows
       .map((row, idx) => `<div class="map-row" data-map-row="${idx + 1}">${row.bars.map(barHTML).join('')}</div>`)
       .join('');
-    return `<div class="map-inner" aria-label="Ancestor map">
+    return `<div class="map-inner" style="zoom:${scale}" aria-label="Ancestor map">
       <div class="map-rows">${rowsHTML}</div>
     </div>`;
   }
 
-  function renderGanttMap({ preserveScroll = true } = {}) {
+  function mapZoomControlsHTML() {
+    const pct = Math.round(clamp(Number(state.ui.mapScale) || 1, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) * 100);
+    return `<div class="zoom-controls">
+      <span class="status-caption">ZOOM</span>
+      <button type="button" class="zoom-readout zoom-edit-btn" data-zoom-readout="map" data-zoom-edit="map" aria-label="Map zoom ${pct}%. Click to type a custom percentage.">${pct}%</button>
+      <button type="button" class="z-btn" data-action="map-zoom-out" aria-label="Zoom map out">−</button>
+      <input type="range" class="zoom-slider" data-zoom-slider="map" min="1" max="300" step="1" value="${clamp(pct, 1, 300)}" aria-label="Map zoom percentage">
+      <button type="button" class="z-btn" data-action="map-zoom-in" aria-label="Zoom map in">+</button>
+      <button type="button" class="zoom-fit" data-action="map-full-length" data-tip="FULL LENGTH&#10;Scales the map so every row fits inside the panel height.">FULL LENGTH</button>
+      <button type="button" class="zoom-fit" data-action="map-full-width" data-tip="FULL WIDTH&#10;Scales the map so the widest row fits across the panel width.">FULL WIDTH</button>
+      <button type="button" class="zoom-reset ${pct === 100 ? 'is-active' : ''}" data-action="map-zoom-100" data-tip="RESET ZOOM TO 100%">100%</button>
+    </div>`;
+  }
+
+  function renderGanttMap({ preserveScroll = true, centerZoom = false } = {}) {
     const el = $('#gantt-scroll');
     if (!el) return;
-    const old = { sl: el.scrollLeft, st: el.scrollTop };
+    const old = {
+      sl: el.scrollLeft,
+      st: el.scrollTop,
+      sw: el.scrollWidth,
+      sh: el.scrollHeight,
+      cw: el.clientWidth,
+      ch: el.clientHeight,
+    };
     hideTooltip();
     const model = buildMapModel();
     el.innerHTML = model.empty ? mapEmptyHTML(model) : mapInnerHTML(model);
-    if (preserveScroll) {
-      el.scrollLeft = old.sl;
-      el.scrollTop = old.st;
-    } else {
+    const nw = el.scrollWidth;
+    const nh = el.scrollHeight;
+    if (!preserveScroll) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
+    } else {
+      if (centerZoom && old.sw > 0 && nw !== old.sw) {
+        el.scrollLeft = Math.max(0, (old.sl + old.cw / 2) / old.sw * nw - el.clientWidth / 2);
+      } else {
+        el.scrollLeft = Math.min(old.sl, Math.max(0, nw - el.clientWidth));
+      }
+      if (centerZoom && old.sh > 0 && nh !== old.sh) {
+        el.scrollTop = Math.max(0, (old.st + old.ch / 2) / old.sh * nh - el.clientHeight / 2);
+      } else {
+        el.scrollTop = Math.min(old.st, Math.max(0, nh - el.clientHeight));
+      }
     }
+    syncGanttUI();
+  }
+
+  function setMapManualScale(scale, { centerZoom = true } = {}) {
+    state.ui.mapScale = clamp(scale, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX);
+    renderGanttMap({ preserveScroll: true, centerZoom });
+  }
+
+  function zoomMapByStep(direction) {
+    const currentPct = clamp(Number(state.ui.mapScale) || 1, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) * 100;
+    const nextPct = stepZoomPercent(currentPct, direction, GANTT_ZOOM_MIN * 100, GANTT_ZOOM_MAX * 100);
+    setMapManualScale(nextPct / 100, { centerZoom: true });
+  }
+
+  function resetMapZoom() {
+    setMapManualScale(1, { centerZoom: true });
+  }
+
+  function measureMapNaturalSize() {
+    const el = $('#gantt-scroll');
+    const inner = el?.querySelector('.map-inner');
+    if (!el || !inner) return null;
+    const prevZoom = inner.style.zoom;
+    const prevWidth = inner.style.width;
+    inner.style.zoom = '1';
+    inner.style.width = 'max-content';
+    const rect = inner.getBoundingClientRect();
+    const size = { width: Math.max(1, rect.width), height: Math.max(1, rect.height) };
+    inner.style.width = prevWidth;
+    inner.style.zoom = prevZoom;
+    return size;
+  }
+
+  function fitMapWidth() {
+    const el = $('#gantt-scroll');
+    if (!el) return;
+    const natural = measureMapNaturalSize();
+    if (!natural) return;
+    let scale = clamp(
+      Math.floor(((Math.max(60, el.clientWidth - 2)) / natural.width) * 10000) / 10000,
+      GANTT_ZOOM_MIN,
+      GANTT_ZOOM_MAX
+    );
+    // CSS zoom rounds each box to device pixels, so with many bars the rendered row can
+    // be slightly wider than the natural measurement. Step down and refit until it fits.
+    for (let pass = 0; pass < 12; pass += 1) {
+      state.ui.mapScale = scale;
+      renderGanttMap({ preserveScroll: true });
+      const sw = el.scrollWidth;
+      const cw = el.clientWidth;
+      if (sw <= cw) break;
+      const next = clamp(scale * (cw / Math.max(1, sw)) * 0.995, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX);
+      if (next >= scale - 0.00001) break;
+      scale = next;
+    }
+    el.scrollLeft = 0;
+    syncGanttUI();
+  }
+
+  function fitMapHeight() {
+    const el = $('#gantt-scroll');
+    if (!el) return;
+    const natural = measureMapNaturalSize();
+    if (!natural) return;
+    let scale = clamp(
+      Math.floor(((Math.max(60, el.clientHeight - 2)) / natural.height) * 10000) / 10000,
+      GANTT_ZOOM_MIN,
+      GANTT_ZOOM_MAX
+    );
+    for (let pass = 0; pass < 12; pass += 1) {
+      state.ui.mapScale = scale;
+      renderGanttMap({ preserveScroll: true });
+      const sh = el.scrollHeight;
+      const ch = el.clientHeight;
+      if (sh <= ch) break;
+      const next = clamp(scale * (ch / Math.max(1, sh)) * 0.995, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX);
+      if (next >= scale - 0.00001) break;
+      scale = next;
+    }
+    el.scrollTop = 0;
     syncGanttUI();
   }
 
@@ -5054,7 +5177,7 @@
   function renderGanttChart({ preserveScroll = true, centerZoom = false, resetX = false, resetY = false } = {}) {
     applyBottomViewUi();
     if (state.ui.bottomView === 'map') {
-      renderGanttMap({ preserveScroll });
+      renderGanttMap({ preserveScroll, centerZoom });
       return;
     }
     const el = $('#gantt-scroll');
@@ -5099,10 +5222,10 @@
 
   function ganttModeGroupHTML() {
     const modes = [
-      ['tab', 'TAB', 'TAB VIEW\nFollows the active project tab. Use + to add more projects to the chart.'],
+      ['tab', 'TAB', 'TAB VIEW\nFollows the active project tab. Use + to add more projects to the view.'],
       ['all', 'ALL', 'ALL VIEW\nShows every project in this book. Bars use tab colors when more than one project exists.'],
     ];
-    return `<div class="mode-group" role="group" aria-label="Gantt project view mode">${modes.map(([mode, label, tip]) => `<button type="button" class="mode-btn ${state.ui.ganttMode === mode ? 'is-active' : ''}" data-action="gantt-mode" data-mode="${mode}" aria-pressed="${state.ui.ganttMode === mode}" data-tip="${escAttr(tip)}">${label}</button>`).join('')}</div>`;
+    return `<div class="mode-group" role="group" aria-label="Project view mode">${modes.map(([mode, label, tip]) => `<button type="button" class="mode-btn ${state.ui.ganttMode === mode ? 'is-active' : ''}" data-action="gantt-mode" data-mode="${mode}" aria-pressed="${state.ui.ganttMode === mode}" data-tip="${escAttr(tip)}">${label}</button>`).join('')}</div>`;
   }
 
   function chipHTML(project, { removable = false } = {}) {
@@ -5110,7 +5233,7 @@
     return `<span class="view-chip" style="--chip-bg:${mixColor(hex, 0.22, DARK_SURFACE)};--chip-color:${hex};--chip-swatch:${rgba(hex, 0.88)}" data-tip="PROJECT / ${escAttr(project.name)}&#10;Tab color: ${escAttr(colorName(hex).toUpperCase())}">
       <span class="chip-swatch" aria-hidden="true"></span>
       <span class="chip-name">${esc(project.name)}</span>
-      ${removable ? `<button type="button" class="chip-x" data-action="gantt-chip-remove" data-project-id="${escAttr(project.id)}" aria-label="Remove ${escAttr(project.name)} from Gantt view">×</button>` : ''}
+      ${removable ? `<button type="button" class="chip-x" data-action="gantt-chip-remove" data-project-id="${escAttr(project.id)}" aria-label="Remove ${escAttr(project.name)} from view">×</button>` : ''}
     </span>`;
   }
 
@@ -5131,11 +5254,11 @@
     } else {
       return `<span class="chips-empty">NO ACTIVE PROJECT</span>`;
     }
-    return `${chips}<button type="button" class="chip-add" data-action="gantt-add-open" data-pop-trigger data-tip="ADD PROJECT TO GANTT VIEW&#10;Choose another project tab to show beside the selected projects." aria-label="Add project to Gantt view">+</button>`;
+    return `${chips}<button type="button" class="chip-add" data-action="gantt-add-open" data-pop-trigger data-tip="ADD PROJECT TO VIEW&#10;Choose another project tab to show beside the selected projects." aria-label="Add project to view">+</button>`;
   }
 
-  function ganttControlsHTML(mobile = false, { includeZoom = true } = {}) {
-    const controls = includeZoom ? ganttZoomControlsHTML() : '';
+  function ganttControlsHTML(mobile = false, surface = 'gantt') {
+    const controls = surface === 'map' ? mapZoomControlsHTML() : ganttZoomControlsHTML();
     if (mobile) {
       return `<div class="status-left">
           <div class="sheet-row">${ganttModeGroupHTML()}</div>
@@ -5149,9 +5272,10 @@
   }
 
   function renderGanttControls() {
-    const isMap = state.ui.bottomView === 'map';
-    $('#gantt-status').innerHTML = ganttControlsHTML(false, { includeZoom: !isMap });
-    $('#gantt-sheet').innerHTML = `<div class="sheet-head"><span>${isMap ? 'MAP CONTROLS' : 'GANTT CONTROLS'}</span><button type="button" class="sheet-close" data-action="close-mobile-sheet" aria-label="Close ${isMap ? 'Map' : 'Gantt'} controls">×</button></div>${bottomTabsHTML({ mobile: true })}${ganttControlsHTML(true, { includeZoom: !isMap })}`;
+    const surface = state.ui.bottomView === 'map' ? 'map' : 'gantt';
+    const isMap = surface === 'map';
+    $('#gantt-status').innerHTML = ganttControlsHTML(false, surface);
+    $('#gantt-sheet').innerHTML = `<div class="sheet-head"><span>${isMap ? 'MAP CONTROLS' : 'GANTT CONTROLS'}</span><button type="button" class="sheet-close" data-action="close-mobile-sheet" aria-label="Close ${isMap ? 'Map' : 'Gantt'} controls">×</button></div>${bottomTabsHTML({ mobile: true })}${ganttControlsHTML(true, surface)}`;
     syncGanttUI();
   }
 
@@ -5173,6 +5297,17 @@
     });
     $$('[data-action="gantt-zoom-100"]').forEach((el) => {
       el.classList.toggle('is-active', pct === 100);
+    });
+    const mapPct = Math.round(clamp(Number(state.ui.mapScale) || 1, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) * 100);
+    $$('[data-zoom-readout="map"]').forEach((el) => {
+      el.textContent = `${mapPct}%`;
+      el.setAttribute('aria-label', `Map zoom ${mapPct}%. Click to type a custom percentage.`);
+    });
+    $$('[data-zoom-slider="map"]').forEach((el) => {
+      el.value = String(clamp(mapPct, Number(el.min), Number(el.max)));
+    });
+    $$('[data-action="map-zoom-100"]').forEach((el) => {
+      el.classList.toggle('is-active', mapPct === 100);
     });
   }
 
@@ -5250,30 +5385,35 @@
         const rounded = Math.round(raw);
         value = target === 'editor'
           ? { kind: 'editor', zoom: clamp(rounded / 100, EDITOR_ZOOM_MIN, EDITOR_ZOOM_MAX) }
-          : { kind: 'gantt', zoom: clamp(rounded / 100, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) };
+          : target === 'map'
+            ? { kind: 'map', zoom: clamp(rounded / 100, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) }
+            : { kind: 'gantt', zoom: clamp(rounded / 100, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) };
       }
     }
     btn.classList.remove('is-editing');
     input.remove();
     if (!value) return;
     if (value.kind === 'editor') setEditorZoom(value.zoom, { preserveCenter: true });
+    else if (value.kind === 'map') setMapManualScale(value.zoom, { centerZoom: true });
     else setGanttManualScale(value.zoom, { centerZoom: true });
   }
 
   function startZoomEdit(btn) {
     if (!btn || btn.classList.contains('is-editing')) return;
-    const target = btn.dataset.zoomEdit === 'gantt' ? 'gantt' : 'editor';
+    const target = btn.dataset.zoomEdit === 'map' ? 'map' : btn.dataset.zoomEdit === 'gantt' ? 'gantt' : 'editor';
     const min = target === 'editor' ? EDITOR_ZOOM_MIN * 100 : GANTT_ZOOM_MIN * 100;
     const max = target === 'editor' ? EDITOR_ZOOM_MAX * 100 : GANTT_ZOOM_MAX * 100;
     const current = target === 'editor'
       ? Math.round(state.ui.editorZoom * 100)
-      : Math.round((state.ui.ganttEffectiveScale || state.ui.ganttScale || 1) * 100);
+      : target === 'map'
+        ? Math.round(clamp(Number(state.ui.mapScale) || 1, GANTT_ZOOM_MIN, GANTT_ZOOM_MAX) * 100)
+        : Math.round((state.ui.ganttEffectiveScale || state.ui.ganttScale || 1) * 100);
     const input = document.createElement('input');
     input.type = 'text';
     input.inputMode = 'decimal';
     input.className = 'zoom-edit-input';
     input.value = String(clamp(current, Math.round(min), Math.round(max)));
-    input.setAttribute('aria-label', target === 'editor' ? 'Editor zoom percentage' : 'Gantt zoom percentage');
+    input.setAttribute('aria-label', target === 'editor' ? 'Editor zoom percentage' : target === 'map' ? 'Map zoom percentage' : 'Gantt zoom percentage');
     btn.classList.add('is-editing');
     btn.after(input);
     input.focus();
@@ -7123,6 +7263,21 @@
       case 'gantt-full-length':
         fitGanttHeight();
         break;
+      case 'map-zoom-in':
+        zoomMapByStep(1);
+        break;
+      case 'map-zoom-out':
+        zoomMapByStep(-1);
+        break;
+      case 'map-zoom-100':
+        resetMapZoom();
+        break;
+      case 'map-full-width':
+        fitMapWidth();
+        break;
+      case 'map-full-length':
+        fitMapHeight();
+        break;
       case 'toggle-tab-menu':
         toggleTabMenu();
         break;
@@ -7379,6 +7534,10 @@
       }
       if (t.matches('[data-zoom-slider="gantt"]')) {
         setGanttManualScale(Number(t.value) / 100, { centerZoom: true });
+        return;
+      }
+      if (t.matches('[data-zoom-slider="map"]')) {
+        setMapManualScale(Number(t.value) / 100, { centerZoom: true });
         return;
       }
       if (t.matches('.pred-check')) {

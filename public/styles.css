@@ -2163,6 +2163,7 @@ body.is-resizing-row * {
 
 /* On touch/narrow screens the status bar is hidden: the tabs live in both control sheets. */
 .mobile-sheet .bottom-tabs {
+  display: flex;
   width: 100%;
   border: 1px solid var(--line-strong);
   background: #08090b;
@@ -2179,10 +2180,6 @@ body.is-resizing-row * {
 
 .mobile-sheet .bottom-tab:last-child {
   border-right: 0;
-}
-
-.gantt-panel.is-map-view .gantt-status {
-  display: none !important;
 }
 
 .gantt-scroll {
@@ -2216,8 +2213,9 @@ body.is-resizing-row * {
 .map-bar {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
   flex: 0 0 auto;
-  max-width: 280px;
+  max-width: 360px;
   height: 22px;
   padding: 0 10px;
   overflow: hidden;
@@ -2260,9 +2258,26 @@ body.is-resizing-row * {
 }
 
 .map-bar-label {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.map-bar-date {
+  flex: 0 0 auto;
+  padding-left: 8px;
+  border-left: 1px solid rgba(210, 214, 221, 0.32);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  opacity: 0.82;
+  white-space: nowrap;
+}
+
+.map-bar.is-undated .map-bar-date {
+  opacity: 0.62;
 }
 
 .gantt-inner {
@@ -7343,6 +7358,10 @@ html[data-theme="light"] .map-bar:hover {
 html[data-theme="light"] .map-bar.is-done {
   border-color: rgba(23, 28, 36, 0.35);
   background-image: repeating-linear-gradient(135deg, rgba(23, 28, 36, 0.4) 0, rgba(23, 28, 36, 0.4) 3px, rgba(23, 28, 36, 0) 3px, rgba(23, 28, 36, 0) 8px);
+}
+
+html[data-theme="light"] .map-bar-date {
+  border-left-color: rgba(23, 28, 36, 0.28);
 }
 
 html[data-theme="light"] .g-head {
