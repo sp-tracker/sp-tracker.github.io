@@ -182,7 +182,11 @@
 
       <div id="splitter" class="splitter" role="separator" aria-orientation="horizontal" aria-label="Resize editor and Gantt chart" tabindex="0"></div>
 
-      <section id="gantt-panel" class="panel gantt-panel" aria-label="Gantt chart">
+      <section id="gantt-panel" class="panel gantt-panel" aria-label="Gantt chart and ancestor map">
+        <div id="bottom-tabs" class="bottom-tabs" role="tablist" aria-label="Bottom panel view">
+          <button type="button" class="bottom-tab is-active" data-action="bottom-view" data-view="gantt" role="tab" aria-selected="true">GANTT</button>
+          <button type="button" class="bottom-tab" data-action="bottom-view" data-view="map" role="tab" aria-selected="false">MAP</button>
+        </div>
         <div id="gantt-scroll" class="panel-scroll gantt-scroll" tabindex="-1"></div>
         <div id="gantt-status" class="statusbar gantt-status"></div>
         <div id="gantt-sheet" class="mobile-sheet" aria-label="Gantt chart controls"></div>

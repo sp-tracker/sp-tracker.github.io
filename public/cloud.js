@@ -391,6 +391,7 @@
     user_not_found: ['No account was found with that ID or email.', 404],
     cannot_share_with_owner: ['You already own this book.', 400],
     invalid_role: ['Pick a valid role.', 400],
+    invalid_name: ['Book name must be 1–60 characters.', 400],
   };
 
   async function restJson(res) {
@@ -627,6 +628,20 @@
     return { ok: true };
   }
 
+  async function renameBook(id, name) {
+    const data = await rest('rpc/rename_book', {
+      method: 'POST',
+      body: { p_book_id: id, p_name: name },
+    });
+    const d = data && typeof data === 'object' ? data : {};
+    return {
+      version: Number(d.version) || 0,
+      updatedAt: d.updated_at || '',
+      updatedBy: d.updated_by || '',
+      updatedByUsername: d.updated_by_username || '',
+    };
+  }
+
   async function bookVersion(id) {
     const rows = await rest(`books?id=eq.${encodeURIComponent(id)}&select=version,updated_at,updated_by_username`);
     if (!Array.isArray(rows) || !rows.length) return null;
@@ -776,6 +791,7 @@
     getPublicDemo,
     createBook,
     saveBook,
+    renameBook,
     deleteBook,
     bookVersion,
     listMembers,

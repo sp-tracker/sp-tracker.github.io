@@ -173,7 +173,7 @@ function makeProject(owner, { name, color, columns, rows, ends = {}, done = {}, 
     target.cell.history.push(
       historyEntry(
         'predecessor-added',
-        `Predecessor added · ${source.col.name} · “${source.value}” (${anchorLabel})`,
+        `Ancestor added · ${source.col.name} · “${source.value}” (${anchorLabel})`,
         LINK_TIME
       )
     );
@@ -410,5 +410,5 @@ for (const p of projects) {
   const taskCount = p.rows.reduce((n, r) => n + Object.values(r.cells).filter((c) => c.value?.trim()).length, 0);
   const doneCount = p.rows.reduce((n, r) => n + Object.values(r.cells).filter((c) => c.value?.trim() && c.done).length, 0);
   const linkCount = p.rows.reduce((n, r) => n + Object.values(r.cells).reduce((m, c) => m + (c.predecessors?.length || 0), 0), 0);
-  console.log(`  • ${p.name}: ${p.columns.length} columns, ${p.rows.length} rows, ${taskCount} tasks, ${doneCount} done, ${linkCount} predecessor links`);
+  console.log(`  • ${p.name}: ${p.columns.length} columns, ${p.rows.length} rows, ${taskCount} tasks, ${doneCount} done, ${linkCount} ancestor links`);
 }

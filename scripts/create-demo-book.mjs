@@ -98,7 +98,7 @@ function makeProject({ name, color, columns, rows, links }) {
     target.cell.history.push({
       id: newId('h'),
       action: 'predecessor-added',
-      detail: `Predecessor added · ${sourceLabel} (start date)`,
+      detail: `Ancestor added · ${sourceLabel} (start date)`,
       at: now,
       by: user.id,
       byUsername: user.username,

@@ -428,26 +428,47 @@ async function handleApi(req, res, url) {
 
     if (method === 'PUT') {
       const body = await readJsonBody(req);
-      const incoming = body.state;
-      if (!incoming || typeof incoming !== 'object' || !Array.isArray(incoming.projects)) {
-        throw new HttpError(400, 'Book state must include a projects array.');
-      }
-      if (incoming.projects.length > 200) throw new HttpError(400, 'Too many projects in one book.');
-      const state = {
-        version: 1,
-        projects: incoming.projects,
-        removalLog: Array.isArray(incoming.removalLog) ? incoming.removalLog.slice(0, 1000) : [],
-      };
-      const serialized = JSON.stringify(state);
-      if (serialized.length > 5 * 1024 * 1024) throw new HttpError(413, 'Book is too large to save.');
+      const hasName = Object.prototype.hasOwnProperty.call(body, 'name');
+      const hasState = Object.prototype.hasOwnProperty.call(body, 'state');
+      if (!hasName && !hasState) throw new HttpError(400, 'Nothing to update.');
       const t = nowIso();
-      const result = db
-        .prepare(
+      if (hasName) {
+        const name = cleanBookName(body.name);
+        db.prepare('UPDATE books SET name = ?, updated_at = ?, updated_by = ?, updated_by_username = ? WHERE id = ?').run(
+          name,
+          t,
+          user.id,
+          user.username,
+          id
+        );
+      }
+      if (hasState) {
+        const incoming = body.state;
+        if (!incoming || typeof incoming !== 'object' || !Array.isArray(incoming.projects)) {
+          throw new HttpError(400, 'Book state must include a projects array.');
+        }
+        if (incoming.projects.length > 200) throw new HttpError(400, 'Too many projects in one book.');
+        const state = {
+          version: 1,
+          projects: incoming.projects,
+          removalLog: Array.isArray(incoming.removalLog) ? incoming.removalLog.slice(0, 1000) : [],
+        };
+        const serialized = JSON.stringify(state);
+        if (serialized.length > 5 * 1024 * 1024) throw new HttpError(413, 'Book is too large to save.');
+        db.prepare(
           'UPDATE books SET data = ?, updated_at = ?, updated_by = ?, updated_by_username = ? WHERE id = ?'
-        )
-        .run(serialized, t, user.id, user.username, id);
-      if (!result.changes) throw new HttpError(404, 'Book not found.');
-      return sendJson(res, 200, { ok: true, id, updatedAt: t });
+        ).run(serialized, t, user.id, user.username, id);
+      }
+      const updated = db.prepare('SELECT * FROM books WHERE id = ?').get(id);
+      if (!updated) throw new HttpError(404, 'Book not found.');
+      return sendJson(res, 200, {
+        ok: true,
+        id,
+        name: updated.name,
+        updatedAt: updated.updated_at,
+        updatedBy: updated.updated_by,
+        updatedByUsername: updated.updated_by_username,
+      });
     }
 
     if (method === 'DELETE') {

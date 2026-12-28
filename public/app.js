@@ -84,9 +84,9 @@
     }
     return null;
   }
-  function writeDemoDraft(bookId, state) {
+  function writeDemoDraft(bookId, state, name = '') {
     try {
-      localStorage.setItem(demoDraftKey(bookId), JSON.stringify({ savedAt: nowIso(), state }));
+      localStorage.setItem(demoDraftKey(bookId), JSON.stringify({ savedAt: nowIso(), name, state }));
       return true;
     } catch {
       return false;
@@ -234,10 +234,10 @@
       { keys: ['Alt', 'N'], desc: 'Insert a new row below the selected row' },
       { keys: ['Shift', 'C'], desc: 'Add a new task column at the far right' },
       { keys: ['Alt', 'M'], desc: 'Open the selected task cell’s three-dot event menu' },
-      { keys: ['Alt', 'P'], desc: 'Open the Predecessor Manager for the selected task cell' },
+      { keys: ['Alt', 'P'], desc: 'Open the Ancestor Manager for the selected task cell' },
       { keys: ['Ctrl', 'K'], desc: 'Search books, projects and tasks (⌘K on macOS)' },
       { keys: ['↑', '↓', '←', '→'], join: 'space', desc: 'Move the selected cell' },
-      { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or close the cell menu / predecessor manager' },
+      { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or close the cell menu / ancestor manager' },
       { keys: ['Esc'], desc: 'Close a menu or dialog, or clear the selected cell' },
       { keys: ['A–Z', '0–9'], join: 'space', desc: 'Start typing in the selected task cell' },
     ];
@@ -305,6 +305,7 @@
       ganttEffectiveScale: 1,
       ganttMode: 'tab',
       ganttSelected: [],
+      bottomView: 'gantt',
       splitFrac: frac,
       splitTop: 0,
       dragging: false,
@@ -764,7 +765,7 @@
   function clearLocatedCellHighlight() {
     state.ui.locatedWork = null;
     for (const cell of $$('#editor-scroll .work-cell.is-located')) cell.classList.remove('is-located');
-    for (const bar of $$('#gantt-scroll .g-bar.is-selected')) bar.classList.remove('is-selected');
+    for (const bar of $$('#gantt-scroll .g-bar.is-selected, #gantt-scroll .map-bar.is-selected')) bar.classList.remove('is-selected');
   }
 
   function clearCellSelection() {
@@ -1040,7 +1041,7 @@
         if (action === 'added' || action === 'removed') {
           const removed = action === 'removed';
           action = removed ? 'predecessor-removed' : 'predecessor-added';
-          if (!detail) detail = `${removed ? 'Predecessor removed' : 'Predecessor added'}${predLabel ? ` · ${predLabel}` : ''}.`;
+          if (!detail) detail = `${removed ? 'Ancestor removed' : 'Ancestor added'}${predLabel ? ` · ${predLabel}` : ''}.`;
         }
         return {
           id: h.id || uid('h'),
@@ -1410,7 +1411,7 @@
       const payloadState = { version: 1, projects: book.state.projects, removalLog: book.state.removalLog };
       state.saveStatus = 'saving';
       updateSaveChip();
-      if (!writeDemoDraft(book.id, payloadState)) {
+      if (!writeDemoDraft(book.id, payloadState, book.name)) {
         state.saveStatus = 'error';
         updateSaveChip();
         showToast('Could not store the demo changes in this browser.');
@@ -1543,7 +1544,7 @@
       removalLog: book.state.removalLog,
     };
     if (isLocalDemo()) {
-      writeDemoDraft(book.id, payloadState);
+      writeDemoDraft(book.id, payloadState, book.name);
       return;
     }
     if (isCloud()) {
@@ -1904,7 +1905,7 @@
       const normalized = normalizeBookState(draft ? draft.state : data.state, state.user);
       state.activeBook = {
         id: data.id,
-        name: data.name,
+        name: (draft && draft.name) || data.name,
         state: normalized,
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
@@ -1962,7 +1963,7 @@
     state.books = [];
     state.activeBook = {
       id: data.id,
-      name: data.name,
+      name: (draft && draft.name) || data.name,
       state: normalized,
       createdAt: data.created_at || '',
       updatedAt: data.updated_at || '',
@@ -2950,17 +2951,27 @@
     if (action === 'reopened') return { label: 'REOPENED', sign: '↺' };
     if (action === 'ends') return { label: 'END DATE', sign: '▸' };
     if (action === 'rescheduled') return { label: 'RESCHEDULED', sign: '↦' };
-    if (action === 'predecessor-added') return { label: 'PREDECESSOR ADDED', sign: '+' };
-    if (action === 'predecessor-removed') return { label: 'PREDECESSOR REMOVED', sign: '−' };
+    if (action === 'predecessor-added') return { label: 'ANCESTOR ADDED', sign: '+' };
+    if (action === 'predecessor-removed') return { label: 'ANCESTOR REMOVED', sign: '−' };
     return { label: 'UPDATED', sign: '·' };
   }
 
+  // Older audit records used the word "predecessor"; display them with the corrected
+  // terminology ("ancestor") without rewriting stored history.
+  function ancestorizeText(text) {
+    return String(text || '')
+      .replace(/\bPredecessors\b/g, 'Ancestors')
+      .replace(/\bpredecessors\b/g, 'ancestors')
+      .replace(/\bPredecessor\b/g, 'Ancestor')
+      .replace(/\bpredecessor\b/g, 'ancestor');
+  }
+
   function eventHistoryDetail(project, h) {
-    if (h.detail) return h.detail;
+    if (h.detail) return ancestorizeText(h.detail);
     if (h.action === 'predecessor-added' || h.action === 'predecessor-removed') {
       const verb = h.action === 'predecessor-added' ? 'added' : 'removed';
       const label = h.predLabel || (h.predKey ? workLabelForKey(project, h.predKey) : 'Removed event');
-      return `Predecessor ${verb} · ${label}.`;
+      return `Ancestor ${verb} · ${label}.`;
     }
     return 'Updated.';
   }
@@ -3004,7 +3015,7 @@
       const anchorLabel = anchor === 'end' ? 'END DATE' : 'START DATE';
       const removeBtn = ro
         ? ''
-        : `<button type="button" class="pred-remove" data-action="pred-remove" data-pred-key="${escAttr(pr.key)}" aria-label="Remove predecessor ${escAttr(label)}" title="Remove predecessor">×</button>`;
+        : `<button type="button" class="pred-remove" data-action="pred-remove" data-pred-key="${escAttr(pr.key)}" aria-label="Remove ancestor ${escAttr(label)}" title="Remove ancestor">×</button>`;
       return `<div class="pred-item">
         <div class="pred-item-main">
           <div class="pred-item-name"><span class="pred-anchor-tag ${anchor === 'end' ? 'is-end' : 'is-start'}">${anchorLabel}</span>${esc(label)}</div>
@@ -3017,7 +3028,7 @@
     const managePredHTML = ro
       ? ''
       : `<div class="pred-add-open-row">
-          <button type="button" class="btn-mini btn-dark btn-add-pred" data-action="pred-manage-open">MANAGE PREDECESSORS</button>
+          <button type="button" class="btn-mini btn-dark btn-add-pred" data-action="pred-manage-open">MANAGE ANCESTORS</button>
           <span class="pred-add-hint-inline">Open manager to add or remove</span>
         </div>`;
 
@@ -3050,9 +3061,9 @@
       </div>
       ${doneBlock}
       <div class="pred-section">
-        <div class="pred-section-head"><span>PREDECESSORS</span><span class="pred-count">${preds.length}</span></div>
+        <div class="pred-section-head"><span>ANCESTORS</span><span class="pred-count">${preds.length}</span></div>
         ${ro
-          ? (preds.length ? `<div class="pred-list">${predItems}</div>` : `<div class="pred-empty">No predecessors linked.</div>`)
+          ? (preds.length ? `<div class="pred-list">${predItems}</div>` : `<div class="pred-empty">No ancestors linked.</div>`)
           : managePredHTML}
       </div>
       <div class="pred-section">
@@ -3082,7 +3093,7 @@
       const anchorLabel = anchor === 'end' ? 'END DATE' : 'START DATE';
       const removeBtn = ro
         ? ''
-        : `<button type="button" class="pred-remove" data-action="pred-remove" data-pred-key="${escAttr(pr.key)}" aria-label="Remove predecessor ${escAttr(label)}" title="Remove predecessor">×</button>`;
+        : `<button type="button" class="pred-remove" data-action="pred-remove" data-pred-key="${escAttr(pr.key)}" aria-label="Remove ancestor ${escAttr(label)}" title="Remove ancestor">×</button>`;
       return `<div class="pred-item">
         <div class="pred-item-main">
           <div class="pred-item-name"><span class="pred-anchor-tag ${anchor === 'end' ? 'is-end' : 'is-start'}">${anchorLabel}</span>${esc(label)}</div>
@@ -3093,7 +3104,7 @@
     }).join('');
     const selectedHTML = preds.length
       ? `<div class="pred-list">${predItems}</div>`
-      : `<div class="pred-empty">No predecessors selected yet.${ro ? '' : ' Tick events below or click an eligible cell in the editor.'}</div>`;
+      : `<div class="pred-empty">No ancestors selected yet.${ro ? '' : ' Tick events below or click an eligible cell in the editor.'}</div>`;
     const candidates = value ? listNamedWorks(p).filter((w) => candidateIsEligible(p, targetKey, w.key)) : [];
     const query = String(pop.search || '').trim().toLowerCase();
     const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
@@ -3125,10 +3136,10 @@
     if (ro) {
       addBodyHTML = '';
     } else if (!value) {
-      addBodyHTML = `<div class="pred-empty pred-add-locked">Type a task name in this cell first. Predecessor events can only be linked to a named task.</div>`;
+      addBodyHTML = `<div class="pred-empty pred-add-locked">Type a task name in this cell first. Ancestor events can only be linked to a named task.</div>`;
     } else if (candidates.length) {
       addBodyHTML = `<div class="pred-search">
-          <input type="search" class="pred-search-input" id="pred-search" name="pred-search" placeholder="Search events…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search predecessor events" value="${escAttr(pop.search || '')}">
+          <input type="search" class="pred-search-input" id="pred-search" name="pred-search" placeholder="Search events…" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Search ancestor events" value="${escAttr(pop.search || '')}">
         </div>
         <div class="pred-candidates">${items}<div class="pred-search-empty" data-pred-search-empty${visibleCount ? ' hidden' : ''}>No events match your search.</div></div>
         <div class="pred-add-hint">Tick one or several events (dated on or before this event), choose START or END date, then press Enter or ADD SELECTED. You can also click an eligible cell directly. Clicking empty space closes this panel. Drag the header to move it. Links stay inside this project.</div>
@@ -3137,26 +3148,26 @@
           <button type="button" class="btn-mini" data-action="pred-add-cancel">CLOSE</button>
         </div>`;
     } else {
-      addBodyHTML = `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already predecessors) can be added as predecessors.</div>
+      addBodyHTML = `<div class="pred-empty pred-add-locked">No eligible events left. Only named events dated on or before this event (and not already ancestors) can be added as ancestors.</div>
         <div class="pred-add-actions"><button type="button" class="btn-mini" data-action="pred-add-cancel">CLOSE</button></div>`;
     }
     const addSectionHTML = ro
       ? ''
       : `<div class="pred-add-panel pred-manager-add">
-          <div class="pred-add-title"><span>ADD PREDECESSOR</span><span class="pred-count" data-pred-search-count>${visibleCount}</span></div>
+          <div class="pred-add-title"><span>ADD ANCESTOR</span><span class="pred-count" data-pred-search-count>${visibleCount}</span></div>
           ${addBodyHTML}
         </div>`;
     return `<div class="popover-head">
-        <span class="popover-head-title">PREDECESSOR MANAGER</span>
+        <span class="popover-head-title">ANCESTOR MANAGER</span>
         <button type="button" class="pop-close" data-action="popover-close" aria-label="Close">×</button>
       </div>
       <div class="pred-context">
-        <div class="pred-context-title">${value ? `Predecessors of “${esc(truncate(value, 64))}”` : 'Unnamed task'}</div>
+        <div class="pred-context-title">${value ? `Ancestors of “${esc(truncate(value, 64))}”` : 'Unnamed task'}</div>
         <div class="pred-context-meta">PROJECT / ${esc(p.name)} · ${esc(col.name)} · ROW ${rowIndex + 1} · ${esc(dateText)}</div>
       </div>
       <div class="popover-body pred-add-body">
         <div class="pred-add-panel pred-manager-selected">
-          <div class="pred-add-title"><span>SELECTED PREDECESSORS</span><span class="pred-count">${preds.length}</span></div>
+          <div class="pred-add-title"><span>SELECTED ANCESTORS</span><span class="pred-count">${preds.length}</span></div>
           ${selectedHTML}
         </div>
         ${addSectionHTML}
@@ -3382,7 +3393,7 @@
       ensureCreated(cell, u, at);
       const label = workLabelForKey(p, k);
       cell.predecessors.push({ key: k, anchor, addedAt: at, addedBy: u.id, addedByUsername: u.username });
-      pushHistory(cell, 'predecessor-added', `Predecessor added · ${label} (${anchor} date)`, u, at);
+      pushHistory(cell, 'predecessor-added', `Ancestor added · ${label} (${anchor} date)`, u, at);
       added += 1;
     }
     if (added) {
@@ -3410,7 +3421,7 @@
     const anchor = removed?.anchor === 'end' ? 'end' : 'start';
     ensureCreated(cell, u, at);
     cell.predecessors.splice(idx, 1);
-    pushHistory(cell, 'predecessor-removed', `Predecessor removed · ${label} (${anchor} date)`, u, at);
+    pushHistory(cell, 'predecessor-removed', `Ancestor removed · ${label} (${anchor} date)`, u, at);
     touchAudit(cell, u, at);
     updateWorkCellAuditDom(pop.rowId, pop.colId, cell);
     return true;
@@ -3544,7 +3555,7 @@
       <div class="tab-menu-wrap" id="tab-menu-wrap">
         <button type="button" class="tab-menu-trigger" id="tab-menu-trigger" data-action="toggle-tab-menu" data-state="${state.saveStatus}" aria-haspopup="menu" aria-expanded="false" aria-label="Book menu: account, save status, removal log, log out">${dotsIconSvg()}</button>
         <div class="tab-menu" id="tab-menu" role="menu">
-          <div class="tab-menu-head"><span class="tab-menu-book">${esc(book.name)}</span><span class="tab-menu-kicker">BOOK MENU</span></div>
+          <div class="tab-menu-head"><span class="tab-menu-book" title="Double-click to rename">${esc(book.name)}</span><span class="tab-menu-kicker">BOOK MENU</span></div>
           <div class="tab-menu-account">
             <span class="tm-avatar" aria-hidden="true">${esc(userInitial)}</span>
             <span class="tm-user-wrap"><span class="tm-user">${esc(userName)}${roleChip}</span><span class="tm-id">${userSub}</span></span>
@@ -3680,6 +3691,81 @@
     });
   }
 
+  function beginBookRename(labelEl) {
+    const book = state.activeBook;
+    if (!book || state.ui.renaming) return;
+    if (isReadOnly()) {
+      ensureCanEdit();
+      renderTabs();
+      return;
+    }
+    beginInlineRename(labelEl, book.name, 60, (next) => {
+      if (!next || next === book.name) {
+        renderTabs();
+        return;
+      }
+      applyBookRename(book, next);
+    });
+  }
+
+  async function applyBookRename(book, next) {
+    try {
+      if (isLocalDemo()) {
+        // Public demo sandbox: keep the rename in this browser's demo draft only.
+        book.name = next;
+        markDirty();
+        await saveAllNow();
+        if (state.saveStatus === 'error') {
+          renderTabs();
+          showToast('Could not store the demo changes in this browser.');
+          return;
+        }
+      } else if (isCloud()) {
+        await saveAllNow();
+        if (state.activeBook !== book) return;
+        if (state.saveStatus === 'error') {
+          renderTabs();
+          showToast('Could not save changes before renaming this book.');
+          return;
+        }
+        const res = await cloud().renameBook(book.id, next);
+        book.name = next;
+        if (res) {
+          if (res.version) book.version = res.version;
+          if (res.updatedAt) book.updatedAt = res.updatedAt;
+          book.updatedBy = res.updatedBy || state.user?.id || '';
+          book.updatedByUsername = res.updatedByUsername || state.user?.username || '';
+        }
+      } else {
+        const res = await api(`/api/books/${encodeURIComponent(book.id)}`, {
+          method: 'PUT',
+          body: { name: next },
+        });
+        book.name = next;
+        if (res) {
+          if (res.updatedAt) book.updatedAt = res.updatedAt;
+          book.updatedBy = res.updatedBy || state.user?.id || '';
+          book.updatedByUsername = res.updatedByUsername || state.user?.username || '';
+        }
+      }
+      const entry = state.books.find((b) => b.id === book.id);
+      if (entry) {
+        entry.name = book.name;
+        if (book.updatedAt) entry.updatedAt = book.updatedAt;
+        if (book.updatedBy) entry.updatedBy = book.updatedBy;
+        if (book.updatedByUsername) entry.updatedByUsername = book.updatedByUsername;
+      }
+      if (state.activeBook === book) {
+        renderTabs();
+        showToast('Book renamed.');
+      }
+    } catch (err) {
+      if (state.activeBook === book) renderTabs();
+      if (err.status === 401) handleSessionLost();
+      else showToast(err.message || 'Could not rename book.');
+    }
+  }
+
   /* ======================================================================
      EDITOR
      ====================================================================== */
@@ -3771,7 +3857,7 @@
     }
     const preds = cell?.predecessors || [];
     if (project && rowId && colId) {
-      tip += `\n\nPREDECESSORS\n${preds.length ? preds.map((pr) => `• ${pr.anchor === 'end' ? 'END' : 'START'} · ${workLabelForKey(project, pr.key)}`).join('\n') : '• none'}`;
+      tip += `\n\nANCESTORS\n${preds.length ? preds.map((pr) => `• ${pr.anchor === 'end' ? 'END' : 'START'} · ${workLabelForKey(project, pr.key)}`).join('\n') : '• none'}`;
     }
     return tip;
   }
@@ -3820,7 +3906,7 @@
   }
 
   function menuBtnHTML(rowId, colId, label) {
-    return `<button type="button" class="menu-btn" data-action="cell-menu" data-pop-trigger data-row-id="${escAttr(rowId)}" data-col-id="${escAttr(colId)}" data-tip="PREDECESSORS &amp; HISTORY&#10;${escAttr(label || 'Open event links')}" aria-label="Open predecessors and history for event ${escAttr(label || 'this task')}">${dotsIconSvg()}</button>`;
+    return `<button type="button" class="menu-btn" data-action="cell-menu" data-pop-trigger data-row-id="${escAttr(rowId)}" data-col-id="${escAttr(colId)}" data-tip="ANCESTORS &amp; HISTORY&#10;${escAttr(label || 'Open event links')}" aria-label="Open ancestors and history for event ${escAttr(label || 'this task')}">${dotsIconSvg()}</button>`;
   }
 
   function renderEditor({ resetScroll = false, reveal = null } = {}) {
@@ -3833,7 +3919,7 @@
 
     if (!p) {
       state.ui.selectedCell = null;
-      scroll.innerHTML = `<div class="empty-state"><h3>NO PROJECTS IN THIS BOOK.</h3><p>Add a project tab to start its editor. Each project gets its own task columns, dates and predecessor links.</p><button type="button" class="btn btn-solid" data-action="add-project"><span aria-hidden="true">+</span> NEW PROJECT TAB</button></div>`;
+      scroll.innerHTML = `<div class="empty-state"><h3>NO PROJECTS IN THIS BOOK.</h3><p>Add a project tab to start its editor. Each project gets its own task columns, dates and ancestor links.</p><button type="button" class="btn btn-solid" data-action="add-project"><span aria-hidden="true">+</span> NEW PROJECT TAB</button></div>`;
       renderEditorControls();
       syncEditorZoomUI();
       return;
@@ -3960,7 +4046,7 @@
     const ownerLabel = workLabelForKey(project, ownerKey);
     for (const pr of cell.predecessors || []) {
       const label = workLabelForKey(project, pr.key);
-      pushHistory(cell, 'predecessor-removed', `Predecessor removed · ${label}`, user, at);
+      pushHistory(cell, 'predecessor-removed', `Ancestor removed · ${label}`, user, at);
     }
     cell.predecessors = [];
     for (const r of project.rows) {
@@ -3972,7 +4058,7 @@
         if (idx === -1) continue;
         other.predecessors.splice(idx, 1);
         ensureCreated(other, user, at);
-        pushHistory(other, 'predecessor-removed', `Predecessor removed · ${ownerLabel}`, user, at);
+        pushHistory(other, 'predecessor-removed', `Ancestor removed · ${ownerLabel}`, user, at);
         touchAudit(other, user, at);
         updateWorkCellAuditDom(r.id, c.id, other);
       }
@@ -4296,7 +4382,7 @@
           if (keysSet.has(pr.key)) {
             changed = true;
             const label = labels.get(pr.key) || 'Removed event';
-            pushHistory(cell, 'predecessor-removed', `Predecessor removed · ${label}`, user, at);
+            pushHistory(cell, 'predecessor-removed', `Ancestor removed · ${label}`, user, at);
           } else {
             kept.push(pr);
           }
@@ -4383,7 +4469,7 @@
       barLabel: 'CONFIRM / DELETE ROW',
       kicker: 'ROW REMOVAL',
       titleHtml: `Delete row ${idx + 1}${isValidDate(row.date) ? ` <span class="danger-word">(${esc(fmtDateShort(row.date))})</span>` : ''}?`,
-      copyHtml: `The date and <strong>${works} named task${works === 1 ? '' : 's'}</strong> in this row will be deleted. Predecessor events pointing at this row are removed and recorded in the affected event histories.`,
+      copyHtml: `The date and <strong>${works} named task${works === 1 ? '' : 's'}</strong> in this row will be deleted. Events that use this row as an ancestor lose that link, and it is recorded in their event histories.`,
       stats: [{ value: works, label: 'TASKS' }, { value: '1', label: 'ROW' }],
       confirmLabel: 'DELETE ROW',
       confirmAction: 'confirm-delete-row',
@@ -4409,7 +4495,7 @@
       barLabel: 'CONFIRM / DELETE COLUMN',
       kicker: 'COLUMN REMOVAL',
       titleHtml: `Delete column <span class="danger-word">“${esc(col.name)}”</span>?`,
-      copyHtml: `Its <strong>${works} task${works === 1 ? '' : 's'}</strong> across the project will be deleted. Predecessor events pointing at this column are removed and recorded in the affected event histories.`,
+      copyHtml: `Its <strong>${works} task${works === 1 ? '' : 's'}</strong> across the project will be deleted. Events that use this column as an ancestor lose that link, and it is recorded in their event histories.`,
       stats: [{ value: works, label: 'TASKS' }, { value: '1', label: 'COLUMN' }],
       confirmLabel: 'DELETE COLUMN',
       confirmAction: 'confirm-delete-column',
@@ -4458,6 +4544,191 @@
     if (!heights.length) return GANTT_BASE_ROW_H;
     heights.sort((a, b) => a - b);
     return Math.round(heights[Math.floor((heights.length - 1) / 2)]);
+  }
+
+  /* ---- Map view (ancestor chains) ---- */
+
+  function buildMapModel() {
+    const allProjects = getProjects();
+    const included = effectiveGanttProjects();
+    if (!included.length) {
+      return { empty: true, reason: allProjects.length ? 'no-selection' : 'no-projects', rows: [] };
+    }
+    const events = [];
+    const byId = new Map();
+    included.forEach((project, pIndex) => {
+      const projectHex = safeHex(project.color, TAB_ORDER[pIndex % TAB_ORDER.length], true);
+      project.rows.forEach((row, rowIndex) => {
+        project.columns.forEach((col, colIndex) => {
+          const cell = row.cells?.[col.id];
+          const value = (cell?.value || '').trim();
+          if (!value) return;
+          const comp = `${project.id}|${workKey(row.id, col.id)}`;
+          const ev = {
+            comp,
+            project,
+            projectId: project.id,
+            projectName: project.name,
+            projectColor: projectHex,
+            row,
+            rowId: row.id,
+            rowIndex,
+            col,
+            colId: col.id,
+            colIndex,
+            colName: col.name,
+            colColor: safeHex(col.color, COLUMN_ORDER[colIndex % COLUMN_ORDER.length], true),
+            value,
+            date: isValidDate(row.date) ? row.date : '',
+            done: cell?.done === true,
+            cell,
+            order: events.length,
+          };
+          events.push(ev);
+          byId.set(comp, ev);
+        });
+      });
+    });
+    if (!events.length) return { empty: true, reason: 'no-events', rows: [] };
+
+    const ancestors = new Map(events.map((e) => [e.comp, []]));
+    const children = new Map(events.map((e) => [e.comp, []]));
+    for (const ev of events) {
+      const seen = new Set();
+      for (const pr of ev.cell?.predecessors || []) {
+        const ancComp = `${ev.projectId}|${pr.key}`;
+        if (ancComp === ev.comp || seen.has(ancComp) || !byId.has(ancComp)) continue;
+        seen.add(ancComp);
+        ancestors.get(ev.comp).push(ancComp);
+        children.get(ancComp).push(ev.comp);
+      }
+    }
+    const cmp = (aId, bId) => {
+      const a = byId.get(aId);
+      const b = byId.get(bId);
+      const ad = a.date || '9999-99-99';
+      const bd = b.date || '9999-99-99';
+      if (ad !== bd) return ad < bd ? -1 : 1;
+      return a.order - b.order;
+    };
+    for (const list of children.values()) list.sort(cmp);
+    const roots = events
+      .filter((e) => ancestors.get(e.comp).length === 0)
+      .map((e) => e.comp)
+      .sort(cmp);
+    const rows = [];
+    const covered = new Set();
+    // Guard against pathological diamond graphs: every shared branch is repeated
+    // once per parent route, so cap the total number of rendered bars.
+    let barBudget = 6000;
+    const buildRow = (rootComp) => {
+      const bars = [];
+      const walk = (comp, path) => {
+        if (barBudget <= 0 || path.has(comp)) return; // cycle + size guard
+        const ev = byId.get(comp);
+        if (!ev) return;
+        path.add(comp);
+        covered.add(comp);
+        bars.push(comp);
+        barBudget -= 1;
+        for (const kid of children.get(comp) || []) walk(kid, path);
+        path.delete(comp);
+      };
+      walk(rootComp, new Set());
+      return { root: rootComp, bars };
+    };
+    // Only events without an ancestor start a row. Each event's dependents follow
+    // horizontally; an event with multiple ancestors appears once after each branch.
+    for (const rootComp of roots) rows.push(buildRow(rootComp));
+    // Legacy cycles (no root) and events past the size guard still stay visible.
+    for (const comp of events.map((e) => e.comp).sort(cmp)) {
+      if (covered.has(comp)) continue;
+      if (barBudget > 0) {
+        const row = buildRow(comp);
+        if (row.bars.length) rows.push(row);
+      } else {
+        covered.add(comp);
+        rows.push({ root: comp, bars: [comp] });
+      }
+    }
+    return { empty: false, rows, events, byId, single: included.length === 1, projectCount: included.length };
+  }
+
+  function mapEmptyHTML(model) {
+    if (model.reason === 'no-projects') {
+      return `<div class="gantt-empty"><h3>NO PROJECTS YET.</h3><p>Use the + beside the project tabs to add a project tab. Ancestor chains appear here automatically.</p></div>`;
+    }
+    if (model.reason === 'no-selection') {
+      return `<div class="gantt-empty"><h3>NO PROJECTS SELECTED.</h3><p>Switch to the Gantt tab, open the + in the view controls, and add one or more projects to this map.</p></div>`;
+    }
+    return `<div class="gantt-empty"><h3>NO EVENTS TO MAP.</h3><p>Add named tasks in the editor. Events with no ancestors start a row, and their dependents follow horizontally.</p></div>`;
+  }
+
+  function mapInnerHTML(model) {
+    const located = state.ui.locatedWork;
+    const barHTML = (comp) => {
+      const ev = model.byId.get(comp);
+      if (!ev) return '';
+      const hex = model.single ? ev.colColor : ev.projectColor;
+      const selected = located && located.projectId === ev.projectId && located.rowId === ev.rowId && located.colId === ev.colId;
+      const tip = `ANCESTOR MAP · ${ev.projectName} / ${ev.colName}\n“${truncate(ev.value, 56)}”${ev.date ? `\n${fmtDateShort(ev.date)}` : ''}${ev.done ? ' · ✓ DONE' : ''}\nClick to locate in the editor.`;
+      return `<button type="button" class="map-bar ${selected ? 'is-selected' : ''} ${ev.done ? 'is-done' : ''}" data-action="gantt-locate" data-project-id="${escAttr(ev.projectId)}" data-row-id="${escAttr(ev.rowId)}" data-col-id="${escAttr(ev.colId)}" style="--bar-color:${rgba(hex, 0.74)};--bar-strong:${hex}" data-tip="${escAttr(tip)}" aria-label="Locate ${escAttr(ev.value)} in the editor${ev.done ? ' — done' : ''}"><span class="map-bar-label">${esc(ev.value)}</span></button>`;
+    };
+    const rowsHTML = model.rows
+      .map((row, idx) => `<div class="map-row" data-map-row="${idx + 1}">${row.bars.map(barHTML).join('')}</div>`)
+      .join('');
+    return `<div class="map-inner" aria-label="Ancestor map">
+      <div class="map-rows">${rowsHTML}</div>
+    </div>`;
+  }
+
+  function renderGanttMap({ preserveScroll = true } = {}) {
+    const el = $('#gantt-scroll');
+    if (!el) return;
+    const old = { sl: el.scrollLeft, st: el.scrollTop };
+    hideTooltip();
+    const model = buildMapModel();
+    el.innerHTML = model.empty ? mapEmptyHTML(model) : mapInnerHTML(model);
+    if (preserveScroll) {
+      el.scrollLeft = old.sl;
+      el.scrollTop = old.st;
+    } else {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+    syncGanttUI();
+  }
+
+  function syncMapBarHighlight(projectId, rowId, colId) {
+    for (const b of $$('#gantt-scroll .map-bar.is-selected')) b.classList.remove('is-selected');
+    if (!projectId) return;
+    const bars = $$(
+      `#gantt-scroll .map-bar[data-project-id="${cssEscape(projectId)}"][data-row-id="${cssEscape(rowId)}"][data-col-id="${cssEscape(colId)}"]`
+    );
+    for (const b of bars) b.classList.add('is-selected');
+  }
+
+  function applyBottomViewUi() {
+    const view = state.ui.bottomView === 'map' ? 'map' : 'gantt';
+    const panel = $('#gantt-panel');
+    if (panel) panel.classList.toggle('is-map-view', view === 'map');
+    $$('#bottom-tabs .bottom-tab').forEach((btn) => {
+      const on = (btn.dataset.view || 'gantt') === view;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+  }
+
+  function setBottomView(view) {
+    const next = view === 'map' ? 'map' : 'gantt';
+    if (state.ui.bottomView === next) return;
+    state.ui.bottomView = next;
+    closePopover({ runCancel: false });
+    closeTabMenu();
+    closeMobileSheets();
+    hideTooltip();
+    applyBottomViewUi();
+    renderGantt({ preserveScroll: false });
   }
 
   function buildGanttModel() {
@@ -4659,7 +4930,7 @@
       const who = w.doneByUsername ? ` · by ${w.doneByUsername}` : '';
       tip += `\nSTATUS · ✓ DONE${when}${who}`;
     }
-    tip += `\n\nPREDECESSORS\n${ganttRelatedList(w.predNames)}`;
+    tip += `\n\nANCESTORS\n${ganttRelatedList(w.predNames)}`;
     tip += `\n\nSUCCESSORS\n${ganttRelatedList(w.succNames)}`;
     if (w.conflictList.length) {
       tip += `\n\nDATE COLLISION · same date is also used in:\n${w.conflictList.map((c) => `• ${c.projectName} / ${c.colName}: “${truncate(c.value, 36)}”`).join('\n')}`;
@@ -4768,6 +5039,11 @@
   }
 
   function renderGanttChart({ preserveScroll = true, centerZoom = false, resetX = false, resetY = false } = {}) {
+    applyBottomViewUi();
+    if (state.ui.bottomView === 'map') {
+      renderGanttMap({ preserveScroll });
+      return;
+    }
     const el = $('#gantt-scroll');
     if (!el) return;
     const old = {
@@ -4872,6 +5148,7 @@
   }
 
   function syncGanttUI() {
+    applyBottomViewUi();
     const pct = Math.round((state.ui.ganttEffectiveScale || state.ui.ganttScale || 1) * 100);
     $$('[data-zoom-readout="gantt"]').forEach((el) => {
       el.textContent = `${pct}%`;
@@ -5050,10 +5327,11 @@
     scrollEditorToLocatedCell(rowId, colId);
     selectCell('work', rowId, colId, { scroll: false });
 
-    // Toggle highlight on the clicked Gantt bar without rebuilding the chart.
+    // Toggle highlight on the clicked Gantt bar / Map bar without rebuilding the chart.
     $$('#gantt-scroll .g-bar.is-selected').forEach((b) => b.classList.remove('is-selected'));
     const bar = document.querySelector(`#gantt-scroll .g-bar[data-project-id="${cssEscape(projectId)}"][data-row-id="${cssEscape(rowId)}"][data-col-id="${cssEscape(colId)}"]`);
     if (bar) bar.classList.add('is-selected');
+    syncMapBarHighlight(projectId, rowId, colId);
   }
 
   // Inverse of locateWorkInEditor: clicking/focusing an event cell highlights its Gantt bar.
@@ -5067,7 +5345,7 @@
       // Clear highlight DOM directly so a just-focused input is not blurred.
       state.ui.locatedWork = null;
       for (const c of $$('#editor-scroll .work-cell.is-located')) c.classList.remove('is-located');
-      for (const b of $$('#gantt-scroll .g-bar.is-selected')) b.classList.remove('is-selected');
+      for (const b of $$('#gantt-scroll .g-bar.is-selected, #gantt-scroll .map-bar.is-selected')) b.classList.remove('is-selected');
       return;
     }
     state.ui.locatedWork = { projectId: p.id, rowId, colId };
@@ -5075,6 +5353,7 @@
     const cellEl = document.querySelector(`#editor-scroll .work-cell[data-row-id="${cssEscape(rowId)}"][data-col-id="${cssEscape(colId)}"]`);
     if (cellEl) cellEl.classList.add('is-located');
     for (const b of $$('#gantt-scroll .g-bar.is-selected')) b.classList.remove('is-selected');
+    syncMapBarHighlight(p.id, rowId, colId);
     const bar = document.querySelector(`#gantt-scroll .g-bar[data-project-id="${cssEscape(p.id)}"][data-row-id="${cssEscape(rowId)}"][data-col-id="${cssEscape(colId)}"]`);
     if (!bar) return;
     bar.classList.add('is-selected');
@@ -6788,6 +7067,9 @@
       case 'gantt-mode':
         setGanttMode(el.dataset.mode);
         break;
+      case 'bottom-view':
+        setBottomView(el.dataset.view);
+        break;
       case 'gantt-chip-remove':
         removeGanttSelection(el.dataset.projectId);
         break;
@@ -7017,6 +7299,11 @@
     document.addEventListener('dblclick', (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
+      const bookName = t.closest('.tab-menu-book');
+      if (bookName) {
+        beginBookRename(bookName);
+        return;
+      }
       const tabName = t.closest('.tab-name');
       if (tabName) {
         beginTabRename(tabName.dataset.projectId);
@@ -7208,7 +7495,7 @@
         }
       }
 
-      // ---- Enter exits the cell menu (Alt+M) and Predecessor Manager (Alt+P);
+      // ---- Enter exits the cell menu (Alt+M) and Ancestor Manager (Alt+P);
       // in the manager any ticked candidates are accepted first when possible.
       if (
         e.key === 'Enter' &&
@@ -7392,7 +7679,7 @@
       const t = e.target;
       if (!(t instanceof Element)) return;
 
-      // Drag the Add Predecessor panel by its header or target context bar.
+      // Drag the Ancestor Manager panel by its header or target context bar.
       if (popover && popover.type === 'predadd' && !isMobileUi()) {
         const dragHandle =
           t.closest('#popover-root .popover-predadd .popover-head') ||
