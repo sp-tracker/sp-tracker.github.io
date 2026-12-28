@@ -234,7 +234,7 @@
       { keys: ['Alt', 'N'], desc: 'Insert a new row below the selected row' },
       { keys: ['Shift', 'C'], desc: 'Add a new task column at the far right' },
       { keys: ['Alt', 'M'], desc: 'Open the selected task cell’s three-dot event menu' },
-      { keys: ['Alt', 'P'], desc: 'Open the Ancestor Manager for the selected task cell' },
+      { keys: ['Alt', 'A'], desc: 'Open the Ancestor Manager for the selected task cell' },
       { keys: ['Ctrl', 'K'], desc: 'Search books, projects and tasks (⌘K on macOS)' },
       { keys: ['↑', '↓', '←', '→'], join: 'space', desc: 'Move the selected cell' },
       { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or close the cell menu / ancestor manager' },
@@ -3072,7 +3072,7 @@
       </div>`;
   }
 
-  // Dedicated Predecessor Manager panel (opened from MANAGE PREDECESSORS / Alt+P).
+  // Dedicated Ancestor Manager panel (opened from MANAGE ANCESTORS / Alt+A).
   // Shows the selected predecessors (with remove) plus the searchable add list.
   function predecessorManagerPanelHTML(pop) {
     const p = activeProject();
@@ -4219,12 +4219,16 @@
     const rangeHTML = projectRangeInnerHTML(p);
     const controls = editorZoomControlsHTML();
 
+    // The Gantt / Map view switch lives inside the editor's status bar, between the
+    // project stats and the zoom controls (and inside both mobile control sheets on
+    // small screens, where the status bar is hidden).
     $('#editor-status').innerHTML = `<div class="status-left">
         <span class="project-range" data-editor-range>${rangeHTML}</span>
         <span class="status-note" data-editor-note>${esc(note)}</span>
-      </div>${controls}`;
+      </div>${bottomTabsHTML()}${controls}`;
 
     $('#editor-sheet').innerHTML = `<div class="sheet-head"><span>EDITOR CONTROLS</span><button type="button" class="sheet-close" data-action="close-mobile-sheet" aria-label="Close editor controls">×</button></div>
+      ${bottomTabsHTML({ mobile: true })}
       <div class="status-left">
         <div class="sheet-row"><span class="project-range" data-editor-range>${rangeHTML}</span></div>
         <div class="status-note" data-editor-note>${esc(note)}</div>
@@ -4708,11 +4712,20 @@
     for (const b of bars) b.classList.add('is-selected');
   }
 
+  function bottomTabsHTML({ mobile = false } = {}) {
+    const view = state.ui.bottomView === 'map' ? 'map' : 'gantt';
+    const tab = (key, label) => {
+      const on = view === key;
+      return `<button type="button" class="bottom-tab ${on ? 'is-active' : ''}" data-action="bottom-view" data-view="${key}" role="tab" aria-selected="${on}">${label}</button>`;
+    };
+    return `<div${mobile ? '' : ' id="bottom-tabs"'} class="bottom-tabs${mobile ? ' mobile-view-tabs' : ''}" role="tablist" aria-label="Bottom panel view">${tab('gantt', 'GANTT')}${tab('map', 'MAP')}</div>`;
+  }
+
   function applyBottomViewUi() {
     const view = state.ui.bottomView === 'map' ? 'map' : 'gantt';
     const panel = $('#gantt-panel');
     if (panel) panel.classList.toggle('is-map-view', view === 'map');
-    $$('#bottom-tabs .bottom-tab').forEach((btn) => {
+    $$('.bottom-tabs .bottom-tab').forEach((btn) => {
       const on = (btn.dataset.view || 'gantt') === view;
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-selected', String(on));
@@ -5121,8 +5134,8 @@
     return `${chips}<button type="button" class="chip-add" data-action="gantt-add-open" data-pop-trigger data-tip="ADD PROJECT TO GANTT VIEW&#10;Choose another project tab to show beside the selected projects." aria-label="Add project to Gantt view">+</button>`;
   }
 
-  function ganttControlsHTML(mobile = false) {
-    const controls = ganttZoomControlsHTML();
+  function ganttControlsHTML(mobile = false, { includeZoom = true } = {}) {
+    const controls = includeZoom ? ganttZoomControlsHTML() : '';
     if (mobile) {
       return `<div class="status-left">
           <div class="sheet-row">${ganttModeGroupHTML()}</div>
@@ -5136,8 +5149,9 @@
   }
 
   function renderGanttControls() {
-    $('#gantt-status').innerHTML = ganttControlsHTML(false);
-    $('#gantt-sheet').innerHTML = `<div class="sheet-head"><span>GANTT CONTROLS</span><button type="button" class="sheet-close" data-action="close-mobile-sheet" aria-label="Close Gantt controls">×</button></div>${ganttControlsHTML(true)}`;
+    const isMap = state.ui.bottomView === 'map';
+    $('#gantt-status').innerHTML = ganttControlsHTML(false, { includeZoom: !isMap });
+    $('#gantt-sheet').innerHTML = `<div class="sheet-head"><span>${isMap ? 'MAP CONTROLS' : 'GANTT CONTROLS'}</span><button type="button" class="sheet-close" data-action="close-mobile-sheet" aria-label="Close ${isMap ? 'Map' : 'Gantt'} controls">×</button></div>${bottomTabsHTML({ mobile: true })}${ganttControlsHTML(true, { includeZoom: !isMap })}`;
     syncGanttUI();
   }
 
@@ -7495,7 +7509,7 @@
         }
       }
 
-      // ---- Enter exits the cell menu (Alt+M) and Ancestor Manager (Alt+P);
+      // ---- Enter exits the cell menu (Alt+M) and Ancestor Manager (Alt+A);
       // in the manager any ticked candidates are accepted first when possible.
       if (
         e.key === 'Enter' &&
@@ -7516,7 +7530,7 @@
         return;
       }
 
-      // ---- Editor keyboard shortcuts: Alt+N (row), Alt+M (cell menu), Alt+P (add predecessor), Shift+C (column) ----
+      // ---- Editor keyboard shortcuts: Alt+N (row), Alt+M (cell menu), Alt+A (ancestor manager), Shift+C (column) ----
       {
         const el = t;
         const inputType = el.matches('input') ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
@@ -7546,7 +7560,7 @@
             addRow(false);
             return;
           }
-          if (letter === 'p') {
+          if (letter === 'a') {
             if (openPredecessorForSelected({ adding: true })) {
               e.preventDefault();
               return;

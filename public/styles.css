@@ -2111,27 +2111,32 @@ body.is-resizing-row * {
    GANTT CHART
    ========================================================================== */
 
-/* ---- Bottom panel view tabs (Gantt / Map) ---- */
+/* ---- Gantt / Map view tabs (inside the editor status bar + mobile sheets) ---- */
 .bottom-tabs {
-  display: flex;
-  flex: 0 0 28px;
+  display: inline-flex;
+  flex: 0 0 auto;
   align-items: stretch;
   height: 28px;
-  border-bottom: 1px solid var(--line-strong);
-  background: #08090b;
+  border: 0;
+  background: transparent;
 }
 
 .bottom-tab {
   height: 100%;
-  padding: 0 16px;
+  padding: 0 14px;
   border: 0;
-  border-right: 1px solid var(--line);
+  border-left: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.bottom-tab:last-child {
+  border-right: 1px solid var(--line);
 }
 
 .bottom-tab:hover {
@@ -2145,9 +2150,38 @@ body.is-resizing-row * {
   box-shadow: inset 0 -2px 0 var(--ink);
 }
 
-.gantt-panel.is-map-view .gantt-status,
-.gantt-panel.is-map-view #gantt-fab,
-.gantt-panel.is-map-view .mobile-sheet {
+/* In the editor status bar the tabs sit between the project stats and zoom controls. */
+.editor-status > .status-left {
+  flex: 0 1 auto;
+}
+
+.editor-status > .bottom-tabs {
+  align-self: stretch;
+  height: 100%;
+  margin: 0 auto;
+}
+
+/* On touch/narrow screens the status bar is hidden: the tabs live in both control sheets. */
+.mobile-sheet .bottom-tabs {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: #08090b;
+}
+
+.mobile-sheet .bottom-tab {
+  flex: 1 1 0;
+  border-left: 0;
+}
+
+.mobile-sheet .bottom-tab + .bottom-tab {
+  border-left: 1px solid var(--line);
+}
+
+.mobile-sheet .bottom-tab:last-child {
+  border-right: 0;
+}
+
+.gantt-panel.is-map-view .gantt-status {
   display: none !important;
 }
 
@@ -7291,7 +7325,7 @@ html[data-theme="light"] .map-inner {
   background: #f4f5f8;
 }
 
-html[data-theme="light"] .bottom-tabs {
+html[data-theme="light"] .mobile-sheet .bottom-tabs {
   background: #f7f8fa;
 }
 
