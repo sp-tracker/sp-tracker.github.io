@@ -2213,20 +2213,20 @@ body.is-resizing-row * {
 .map-bar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: 0 0 auto;
   max-width: 360px;
   height: 22px;
-  padding: 0 10px;
+  padding: 0 6px;
   overflow: hidden;
   border: 1px solid rgba(210, 214, 221, 0.46);
   border-radius: 0;
   background: var(--bar-color);
   color: var(--ink-2);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.002em;
   white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
@@ -2267,11 +2267,12 @@ body.is-resizing-row * {
 
 .map-bar-date {
   flex: 0 0 auto;
-  padding-left: 8px;
+  padding-left: 6px;
   border-left: 1px solid rgba(210, 214, 221, 0.32);
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.015em;
   opacity: 0.82;
   white-space: nowrap;
 }

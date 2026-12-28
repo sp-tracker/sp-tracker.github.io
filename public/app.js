@@ -4621,8 +4621,15 @@
     for (const list of children.values()) list.sort(cmp);
     const roots = events
       .filter((e) => ancestors.get(e.comp).length === 0)
-      .map((e) => e.comp)
-      .sort(cmp);
+      .map((e) => e.comp);
+    // Every root starts a row. Every TASK 1 column event also gets its own row even
+    // when it has ancestors: it still appears after its ancestor in the ancestor's
+    // row, and additionally starts its own row followed by its followers.
+    const rowStartSet = new Set(roots);
+    for (const ev of events) {
+      if (ev.colIndex === 0) rowStartSet.add(ev.comp);
+    }
+    const rowStarts = [...rowStartSet].sort(cmp);
     const rows = [];
     const covered = new Set();
     // Guard against pathological diamond graphs: every shared branch is repeated
@@ -4644,9 +4651,9 @@
       walk(rootComp, new Set());
       return { root: rootComp, bars };
     };
-    // Only events without an ancestor start a row. Each event's dependents follow
-    // horizontally; an event with multiple ancestors appears once after each branch.
-    for (const rootComp of roots) rows.push(buildRow(rootComp));
+    // Each row start leads its followers horizontally; an event with multiple
+    // ancestors appears once after each ancestor branch.
+    for (const startComp of rowStarts) rows.push(buildRow(startComp));
     // Legacy cycles (no root) and events past the size guard still stay visible.
     for (const comp of events.map((e) => e.comp).sort(cmp)) {
       if (covered.has(comp)) continue;
