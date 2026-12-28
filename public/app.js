@@ -239,7 +239,10 @@
       { keys: ['Alt', 'A'], desc: 'Open the Ancestor Manager for the selected task cell' },
       { keys: ['Ctrl', 'K'], desc: 'Search books, projects and tasks (⌘K on macOS)' },
       { keys: ['Ctrl', 'C'], desc: 'Copy the dragged cell range (⌘C on macOS)' },
+      { keys: ['Ctrl', 'X'], desc: 'Cut the selected cell range (⌘X on macOS)' },
       { keys: ['Ctrl', 'V'], desc: 'Paste copied cells at the selected cell (⌘V on macOS)' },
+      { keys: ['Ctrl', 'Z'], desc: 'Undo the last change in this book (⌘Z on macOS)' },
+      { keys: ['Delete', 'Backspace'], join: 'space', desc: 'Remove the contents of the selected cell or range' },
       { keys: ['↑', '↓', '←', '→'], join: 'space', desc: 'Move the selected cell' },
       { keys: ['Enter'], desc: 'Edit a task cell, open a date picker, or close the cell menu / ancestor manager' },
       { keys: ['Esc'], desc: 'Close a menu or dialog, or clear the selected cell' },
@@ -340,6 +343,9 @@
   let rangeDragSuppressClick = false;
   let rangeDragSuppressTimer = null;
   let cellClipboard = null;
+  const undoStacks = new Map();
+  const UNDO_LIMIT = 50;
+  let activeEditUndo = null;
 
   let popover = null;
   let popoverDrag = null;
@@ -954,6 +960,7 @@
     const height = clip.height;
     const width = clip.width;
     let changed = false;
+    const beforePaste = cloneBookState();
 
     // Expand the destination grid when the copied block runs past its rows or columns.
     const maxGcNeeded = anchorGc + width - 1;
@@ -1148,10 +1155,192 @@
     renderGantt({ preserveScroll: true });
     if (ref.kind === 'work') highlightWorkFromEditor(ref.rowId, ref.colId, { scrollBar: true });
     else clearLocatedCellHighlight();
-    if (changed) markDirty();
+    if (changed) {
+      pushUndo('paste', beforePaste);
+      markDirty();
+    }
     const count = width * height;
     showToast(changed ? `Pasted ${count} cell${count === 1 ? '' : 's'} (${width}×${height}).` : 'Clipboard pasted — no changes.');
     return true;
+  }
+
+  /* ---- Undo, cut, and delete-contents ---- */
+
+  function cloneBookState() {
+    const s = getBookState();
+    return s ? JSON.parse(JSON.stringify(s)) : null;
+  }
+
+  function pushUndo(label = 'change', state = null) {
+    const book = getBook();
+    if (!book || isReadOnly()) return;
+    const snapshot = state || cloneBookState();
+    if (!snapshot) return;
+    const stack = undoStacks.get(book.id) || [];
+    stack.push({ label, state: snapshot });
+    if (stack.length > UNDO_LIMIT) stack.shift();
+    undoStacks.set(book.id, stack);
+  }
+
+  function clearUndoForBook(bookId) {
+    if (bookId) undoStacks.delete(bookId);
+  }
+
+  function undoLastAction() {
+    if (!ensureCanEdit()) return false;
+    const book = getBook();
+    if (!book) return false;
+    const stack = undoStacks.get(book.id);
+    if (!stack || !stack.length) {
+      showToast('Nothing to undo.');
+      return false;
+    }
+    const entry = stack.pop();
+    activeEditUndo = null;
+    closePopover({ runCancel: false });
+    closeTabMenu();
+    closeMobileSheets();
+    hideTooltip();
+    book.state = entry.state;
+    const projects = getProjects();
+    if (!projects.some((p) => p.id === state.ui.activeProjectId)) {
+      state.ui.activeProjectId = projects[0]?.id || null;
+    }
+    state.ui.selectedCell = null;
+    state.ui.rangeSelection = null;
+    state.ui.locatedWork = null;
+    state.ui.ganttSelected = state.ui.ganttSelected.filter((id) => projects.some((p) => p.id === id));
+    if (!projects.length) state.ui.ganttMode = 'tab';
+    renderTabs();
+    renderEditor({ resetScroll: false });
+    renderGantt({ preserveScroll: true });
+    markDirty();
+    showToast('Undid last change.');
+    return true;
+  }
+
+  function clearCellsInRange(project, range, { undoLabel = 'clear' } = {}) {
+    if (!project || !range) return { changed: false, count: 0 };
+    if (!ensureCanEdit()) return { changed: false, count: 0, denied: true };
+    const before = cloneBookState();
+    const at = nowIso();
+    const user = state.user;
+    let count = 0;
+
+    for (let ri = range.r0; ri <= range.r1; ri += 1) {
+      const row = project.rows[ri];
+      if (!row) continue;
+      // Clear TASK / ENDS cells first so a same-row DATE clear does not log reschedule
+      // entries for tasks that are also being cleared.
+      for (let gc = range.c0; gc <= range.c1; gc += 1) {
+        const spec = gridColumnAt(project, gc);
+        if (!spec || spec.kind === 'date') continue;
+        const col = getColumn(project, spec.colId);
+        if (!col) continue;
+        const cell = row.cells?.[col.id];
+
+        if (spec.kind === 'ends') {
+          if (!cell) continue;
+          if (!cell.endDate && !eventEndDate(row.date, cell)) continue;
+          ensureCreated(cell, user, at);
+          cell.endDate = '';
+          pushHistory(cell, 'ends', 'End date cleared; event ends on its start date.', user, at);
+          touchAudit(cell, user, at);
+          count += 1;
+          continue;
+        }
+
+        if (!cell) continue;
+        const oldVal = String(cell.value || '').trim();
+        const hadData = oldVal || cell.endDate || cell.done || (cell.predecessors || []).length;
+        if (!hadData) continue;
+        if (oldVal || (cell.predecessors || []).length) cleanupCellLinks(project, row, col, cell, user, at);
+        ensureCreated(cell, user, at);
+        pushHistory(cell, 'cleared', oldVal ? `Event cleared (was “${truncate(oldVal, 48)}”).` : 'Cell cleared.', user, at);
+        cell.value = '';
+        cell.endDate = '';
+        cell.predecessors = [];
+        cell.done = false;
+        cell.doneAt = '';
+        cell.doneBy = '';
+        cell.doneByUsername = '';
+        touchAudit(cell, user, at);
+        count += 1;
+      }
+
+      // DATE column (visual column 0) clears the row date and ends multi-day spans.
+      if (range.c0 === 0 && isValidDate(row.date)) {
+        const oldDate = row.date;
+        for (const col of project.columns) {
+          if (!hasWork(row, col.id)) continue;
+          const cell = row.cells[col.id];
+          if (!cell) continue;
+          cell.endDate = '';
+          pushHistory(cell, 'rescheduled', `Start date cleared (was ${fmtDateShort(oldDate)}); event is now undated.`, user, at);
+          touchAudit(cell, user, at);
+        }
+        row.date = '';
+        touchAudit(row, user, at);
+        count += 1;
+      }
+    }
+
+    const changed = count > 0;
+    if (changed) pushUndo(undoLabel, before);
+    return { changed, count };
+  }
+
+  function refreshAfterClear(result, { toastText = '' } = {}) {
+    if (!result.changed) return;
+    closePopover({ runCancel: false });
+    hideTooltip();
+    renderEditor({ resetScroll: false });
+    renderGantt({ preserveScroll: true });
+    clearLocatedCellHighlight();
+    markDirty();
+    if (toastText) showToast(toastText);
+  }
+
+  function deleteSelectedContents() {
+    const p = activeProject();
+    if (!p) return false;
+    const range = normalizedRangeSelection(p) || rangeFromSelectedCell(p);
+    if (!range) return false;
+    if (isReadOnly()) {
+      ensureCanEdit();
+      return true;
+    }
+    const res = clearCellsInRange(p, range, { undoLabel: 'delete' });
+    if (res.changed) {
+      const msg = res.count === 1 ? 'Cell contents deleted.' : `Deleted contents of ${res.count} cells.`;
+      refreshAfterClear(res, { toastText: msg });
+    }
+    return true;
+  }
+
+  function cutSelectionToClipboard() {
+    if (!ensureCanEdit()) return false;
+    const p = activeProject();
+    if (!p) return false;
+    const range = normalizedRangeSelection(p) || rangeFromSelectedCell(p);
+    if (!range) return false;
+    const clip = buildCellClipboard(p, range);
+    if (!clip) return false;
+    cellClipboard = clip;
+    const res = clearCellsInRange(p, range, { undoLabel: 'cut' });
+    refreshAfterClear(res);
+    const count = clip.width * clip.height;
+    showToast(`Cut ${count} cell${count === 1 ? '' : 's'} (${clip.width}×${clip.height}). Select a destination cell and press Ctrl+V.`);
+    return true;
+  }
+
+  function isTextEntryTarget(t) {
+    if (!(t instanceof Element)) return false;
+    if (t.matches('[data-work-input]') && !t.closest('.work-cell.is-editing')) return false;
+    if (t.matches('textarea, select, [contenteditable="true"]')) return true;
+    if (!t.matches('input')) return false;
+    const type = String(t.getAttribute('type') || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color'].includes(type);
   }
 
   function cellOrderForProject(project) {
@@ -1167,9 +1356,11 @@
   // then optionally select the matching cell in the new row.
   function addEmptyRow(project, afterRowId = '', { selectKind = '', selectColId = '' } = {}) {
     if (!ensureCanEdit()) return null;
+    const before = cloneBookState();
     const idx = afterRowId ? project.rows.findIndex((r) => r.id === afterRowId) : -1;
     const row = createRow(state.user);
     project.rows.splice(idx >= 0 ? idx + 1 : project.rows.length, 0, row);
+    pushUndo('add row', before);
     renderEditor();
     markDirty();
     if (selectKind) {
@@ -1263,6 +1454,7 @@
       if (prevInput) prevInput.blur();
     }
     selectCell('work', rowId, colId, { scroll: false });
+    activeEditUndo = { input, state: cloneBookState(), changed: false };
     cellEl.classList.add('is-editing');
     input.removeAttribute('readonly');
     input.setAttribute('aria-readonly', 'false');
@@ -1284,6 +1476,11 @@
 
   function exitWorkCellEdit(input) {
     if (!input) return;
+    const pendingEdit = activeEditUndo && activeEditUndo.input === input ? activeEditUndo : null;
+    if (pendingEdit) {
+      activeEditUndo = null;
+      if (pendingEdit.changed) pushUndo('cell edit', pendingEdit.state);
+    }
     const cellEl = input.closest?.('.work-cell');
     if (!cellEl) return;
     cellEl.classList.remove('is-editing');
@@ -2285,6 +2482,7 @@
       const localDemo = isCloud() && data.isPublic === true && (data.role || 'viewer') === 'viewer';
       const draft = localDemo ? readDemoDraft(data.id) : null;
       const normalized = normalizeBookState(draft ? draft.state : data.state, state.user);
+      clearUndoForBook(data.id);
       state.activeBook = {
         id: data.id,
         name: (draft && draft.name) || data.name,
@@ -2339,6 +2537,7 @@
     const guestActor = { id: 'local-guest', username: 'guest', email: '', role: 'member', guest: true };
     const draft = readDemoDraft(data.id);
     const normalized = normalizeBookState(draft ? draft.state : data.state, guestActor);
+    clearUndoForBook(data.id);
     state.guestDemo = true;
     state.deniedBookId = '';
     state.user = guestActor;
@@ -2835,9 +3034,11 @@
       closePopover({ runCancel: false });
       return;
     }
+    const before = cloneBookState();
     obj.color = chosen.hex;
     touchAudit(obj);
     pushHistory(obj, 'recolored', `Color changed from ${oldName} to ${chosen.name}.`);
+    pushUndo('color change', before);
     closePopover({ runCancel: false });
     hideTooltip();
     markDirty();
@@ -2953,6 +3154,7 @@
     }
     const oldEnd = eventEndDate(row.date, cell);
     if (newEnd === oldEnd) return;
+    const before = cloneBookState();
     const at = nowIso();
     const u = state.user;
     ensureCreated(cell, u, at);
@@ -2969,6 +3171,7 @@
     );
     touchAudit(cell, u, at);
     updateWorkCellAuditDom(rowId, colId, cell);
+    pushUndo('end date change', before);
     renderEditor();
     renderGantt({ preserveScroll: true });
     markDirty();
@@ -3103,6 +3306,7 @@
     const at = nowIso();
 
     if (!newDate) {
+      const before = cloneBookState();
       for (const col of p.columns) {
         if (!hasWork(row, col.id)) continue;
         const cell = row.cells[col.id];
@@ -3112,6 +3316,7 @@
       }
       row.date = '';
       touchAudit(row, state.user, at);
+      pushUndo('date clear', before);
       updateDateDomFromState(rowId);
       renderEditor();
       renderGantt({ preserveScroll: true });
@@ -3121,6 +3326,7 @@
 
     const hasAnyWork = rowHasWorks(p, row);
     if (!oldDate || !hasAnyWork) {
+      const before = cloneBookState();
       row.date = newDate;
       if (!oldDate) {
         for (const col of p.columns) {
@@ -3132,6 +3338,7 @@
         }
       }
       touchAudit(row, state.user, at);
+      pushUndo('date change', before);
       updateDateDomFromState(rowId);
       renderEditor();
       renderGantt({ preserveScroll: true });
@@ -3183,6 +3390,7 @@
     }
     const at = nowIso();
     const user = state.user;
+    const before = cloneBookState();
     let movedRows = 0;
     let movedWorks = 0;
     for (const rid of rowIds) {
@@ -3214,6 +3422,7 @@
       movedRows += 1;
       movedWorks += countRowWorks(row);
     }
+    if (movedRows > 0) pushUndo('reschedule', before);
     closePopover({ runCancel: false });
     hideTooltip();
     renderEditor();
@@ -3694,6 +3903,7 @@
     }
     const next = done === true;
     if ((cell.done === true) === next) return;
+    const before = cloneBookState();
     const at = nowIso();
     const user = state.user;
     if (next) {
@@ -3712,6 +3922,7 @@
     touchAudit(cell, user, at);
     updateWorkCellAuditDom(rowId, colId, cell);
     refreshEditorNote();
+    pushUndo(next ? 'mark as done' : 'reopen task', before);
     queueGanttChartRender();
     markDirty();
     if (popover && popover.type === 'predecessor') rerenderPopoverPreservingScroll();
@@ -3767,6 +3978,7 @@
     const targetKey = workKey(pop.rowId, pop.colId);
     const at = nowIso();
     const u = state.user;
+    const before = cloneBookState();
     let added = 0;
     for (const pick of picks) {
       const k = typeof pick === 'string' ? pick : pick?.key;
@@ -3782,6 +3994,7 @@
       touchAudit(cell, u, at);
       updateWorkCellAuditDom(pop.rowId, pop.colId, cell);
       pop.historyOpen = false;
+      pushUndo('ancestor change', before);
     }
     return added;
   }
@@ -3796,6 +4009,7 @@
     if (!cell) return false;
     const idx = (cell.predecessors || []).findIndex((pr) => pr.key === predKey);
     if (idx === -1) return false;
+    const before = cloneBookState();
     const at = nowIso();
     const u = state.user;
     const label = workLabelForKey(p, predKey);
@@ -3806,6 +4020,7 @@
     pushHistory(cell, 'predecessor-removed', `Ancestor removed · ${label} (${anchor} date)`, u, at);
     touchAudit(cell, u, at);
     updateWorkCellAuditDom(pop.rowId, pop.colId, cell);
+    pushUndo('ancestor removal', before);
     return true;
   }
 
@@ -3994,6 +4209,7 @@
 
   function addProject() {
     if (!ensureCanEdit()) return;
+    const before = cloneBookState();
     closePopover();
     closeTabMenu();
     const projects = getProjects();
@@ -4001,6 +4217,7 @@
     const hex = nextUnusedColor(used, TAB_ORDER);
     const project = makeProject(nextProjectName(), hex);
     projects.push(project);
+    pushUndo('add project', before);
     state.ui.activeProjectId = project.id;
     if (state.ui.ganttSelected.length <= 1) state.ui.ganttSelected = [];
     state.ui.locatedWork = null;
@@ -4059,10 +4276,12 @@
     if (!p) return;
     const label = document.querySelector(`.tab-name[data-project-id="${cssEscape(projectId)}"]`);
     if (!label) return;
+    const before = cloneBookState();
     closePopover();
     beginInlineRename(label, p.name, 40, (next) => {
       if (next) {
         const oldName = p.name;
+        pushUndo('project rename', before);
         p.name = next;
         touchAudit(p);
         pushHistory(p, 'renamed', `Renamed from “${truncate(oldName, 28)}” to “${truncate(next, 28)}”.`);
@@ -4473,6 +4692,7 @@
     const wasNamed = oldVal.trim().length > 0;
     const isNamed = newVal.trim().length > 0;
     if (!cell && !isNamed) return; // ignore stray whitespace in an untouched empty cell
+    if (activeEditUndo && activeEditUndo.input === input) activeEditUndo.changed = true;
 
     const at = nowIso();
     const user = state.user;
@@ -4501,6 +4721,8 @@
   // Logs one event-history entry when an edit is committed (blur/change), not on every keystroke.
   function commitWorkInputEdit(input) {
     if (isReadOnly()) return;
+    const editUndo = activeEditUndo && activeEditUndo.input === input ? activeEditUndo : null;
+    if (editUndo) activeEditUndo = null;
     const p = activeProject();
     if (!p) return;
     const row = getRow(p, input.dataset.rowId);
@@ -4512,6 +4734,7 @@
     if (!cell) return;
     const newVal = String(cell.value || '').trim();
     if (oldVal === newVal) return;
+    if (editUndo && editUndo.changed) pushUndo('cell edit', editUndo.state);
     const at = nowIso();
     const u = state.user;
     let action;
@@ -4720,11 +4943,13 @@
       return;
     }
     closePopover();
+    const before = cloneBookState();
     const used = p.columns.map((c) => c.color);
     const hex = nextUnusedColor(used, COLUMN_ORDER);
     const col = createColumn(`TASK ${p.columns.length + 1}`, hex);
     p.columns.push(col);
     renumberProjectColumns(p);
+    pushUndo('add column', before);
     renderEditor({ reveal: 'right' });
     renderGantt({ preserveScroll: true });
     markDirty();
@@ -4803,10 +5028,12 @@
       showToast('A project needs at least one row.');
       return;
     }
+    const before = cloneBookState();
     const row = p.rows[idx];
     const keys = new Set(p.columns.map((c) => workKey(row.id, c.id)));
     purgeIncomingReferences(p, keys, { skipRowId: rowId });
     p.rows.splice(idx, 1);
+    pushUndo('delete row', before);
     if (state.ui.locatedWork && state.ui.locatedWork.rowId === rowId) state.ui.locatedWork = null;
     closePopover({ runCancel: false });
     hideTooltip();
@@ -4830,6 +5057,7 @@
       showToast('Keep at least one task column.');
       return;
     }
+    const before = cloneBookState();
     const col = p.columns[idx];
     const keys = new Set(p.rows.map((r) => workKey(r.id, colId)));
     purgeIncomingReferences(p, keys, { skipColId: colId });
@@ -4838,6 +5066,7 @@
     }
     p.columns.splice(idx, 1);
     renumberProjectColumns(p);
+    pushUndo('delete column', before);
     if (state.ui.locatedWork && state.ui.locatedWork.colId === colId) state.ui.locatedWork = null;
     closePopover({ runCancel: false });
     hideTooltip();
@@ -6218,7 +6447,10 @@
     window.removeEventListener('pointerup', onTabResizeEnd);
     window.removeEventListener('pointercancel', onTabResizeEnd);
     if (d.handle) d.handle.classList.remove('is-dragging');
-    if (d.changed) markDirty();
+    if (d.changed) {
+      pushUndo('tab resize', d.before);
+      markDirty();
+    }
   }
 
   function setupTabResize() {
@@ -6245,6 +6477,7 @@
         startWidth,
         lastWidth: startWidth,
         changed: false,
+        before: cloneBookState(),
       };
       handle.classList.add('is-dragging');
       document.body.classList.add('is-resizing-tab');
@@ -6265,7 +6498,9 @@
       if (!ensureCanEdit()) return;
       const project = getProject(handle.dataset.tabResize);
       if (!project) return;
+      const before = cloneBookState();
       project.tabWidth = 0;
+      pushUndo('tab resize', before);
       renderTabs();
       markDirty();
       showToast('Tab width reset.');
@@ -6706,6 +6941,7 @@
     const book = getBook();
     const p = getProject(projectId);
     if (!book || !p) return null;
+    const before = cloneBookState();
     const projects = getProjects();
     const idx = projects.findIndex((x) => x.id === projectId);
     const entry = {
@@ -6731,6 +6967,7 @@
     }
     if (!projects.length) state.ui.ganttMode = 'tab';
     if (state.ui.locatedWork && state.ui.locatedWork.projectId === projectId) state.ui.locatedWork = null;
+    pushUndo('remove project', before);
     closePopover({ runCancel: false });
     hideTooltip();
     renderTabs();
@@ -6815,6 +7052,7 @@
     const data = await cloud().getBook(book.id, state.user);
     if (state.activeBook !== book) return;
     // Someone else saved while this copy was open and idle: swap in the fresh state.
+    clearUndoForBook(book.id);
     book.name = data.name;
     book.state = normalizeBookState(data.state, state.user);
     book.version = data.version;
@@ -8212,30 +8450,48 @@
         }
       }
 
-      // ---- Excel-style copy / paste of the selected cell range ----
+      // ---- Excel-style copy / cut / paste / undo of the selected cell range ----
       const modKey = e.ctrlKey || e.metaKey;
-      const clipboardKey = e.code === 'KeyC' ? 'c' : e.code === 'KeyV' ? 'v' : (e.key || '').toLowerCase();
-      if (modKey && !e.altKey && !e.shiftKey && (clipboardKey === 'c' || clipboardKey === 'v')) {
-        if (state.screen === 'app' && state.activeBook && $('#modal-root') && $('#modal-root').hidden) {
-          const passiveWork = t.matches('[data-work-input]') && !t.closest('.work-cell.is-editing');
-          const fieldType = t.matches('input') ? String(t.getAttribute('type') || 'text').toLowerCase() : '';
-          const typingTarget = !passiveWork && (
-            t.matches('textarea, select, [contenteditable="true"]') ||
-            (t.matches('input') && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'file', 'color'].includes(fieldType))
-          );
-          if (!typingTarget) {
-            if (clipboardKey === 'c') {
-              if (copySelectionToClipboard()) {
-                e.preventDefault();
-                return;
-              }
-            } else if (cellClipboard) {
+      const shortcutKey = e.code === 'KeyC' ? 'c' : e.code === 'KeyV' ? 'v' : e.code === 'KeyX' ? 'x' : e.code === 'KeyZ' ? 'z' : (e.key || '').toLowerCase();
+      if (modKey && !e.altKey && !e.shiftKey && (shortcutKey === 'c' || shortcutKey === 'v' || shortcutKey === 'x' || shortcutKey === 'z')) {
+        if (state.screen === 'app' && state.activeBook && $('#modal-root') && $('#modal-root').hidden && !isTextEntryTarget(t)) {
+          if (shortcutKey === 'z') {
+            e.preventDefault();
+            undoLastAction();
+            return;
+          }
+          if (shortcutKey === 'c') {
+            if (copySelectionToClipboard()) {
               e.preventDefault();
-              pasteCellClipboard();
               return;
             }
+          } else if (shortcutKey === 'x') {
+            if (cutSelectionToClipboard()) {
+              e.preventDefault();
+              return;
+            }
+          } else if (cellClipboard) {
+            e.preventDefault();
+            pasteCellClipboard();
+            return;
           }
         }
+      }
+
+      // ---- Backspace / Delete removes the contents of the selected cell(s) ----
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        state.screen === 'app' && state.activeBook &&
+        $('#modal-root') && $('#modal-root').hidden &&
+        !state.ui.openMobileSheet &&
+        !$('#tab-menu-wrap')?.classList.contains('is-open') &&
+        !isTextEntryTarget(t) &&
+        (state.ui.selectedCell || state.ui.rangeSelection)
+      ) {
+        e.preventDefault();
+        deleteSelectedContents();
+        return;
       }
 
       // ---- Search menu keyboard navigation ----
